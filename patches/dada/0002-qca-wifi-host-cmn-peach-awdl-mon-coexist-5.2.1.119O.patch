@@ -21,7 +21,7 @@ diff --git a/dp/wifi3.0/monitor/dp_mon_filter.c b/dp/wifi3.0/monitor/dp_mon_filt
 index 370a4a9..06c4f1c 100644
 --- a/dp/wifi3.0/monitor/dp_mon_filter.c
 +++ b/dp/wifi3.0/monitor/dp_mon_filter.c
-@@ -308,16 +308,77 @@ dp_update_num_mac_rings(struct dp_soc *soc, int *mon_mac_rings)
+@@ -308,16 +308,75 @@ dp_update_num_mac_rings(struct dp_soc *soc, int *mon_mac_rings)
  	}
  }
  
@@ -62,11 +62,9 @@ index 370a4a9..06c4f1c 100644
 +	filter->msdu_end = 1;
 +	filter->packet = 1;
 +	filter->enable_fp = 1;
-+	filter->fp_mgmt_filter = FILTER_MGMT_ACTION | FILTER_MGMT_ACT_NO_ACK;
-+	filter->fp_ctrl_filter = FILTER_CTRL_BA_REQ;
-+	filter->fp_data_filter = FILTER_DATA_UCAST | FILTER_DATA_DATA;
-+	if (hal_rx_en_mcast_fp_data_filter(soc->hal_soc))
-+		filter->fp_data_filter |= FILTER_DATA_MCAST;
++	filter->fp_mgmt_filter = FILTER_MGMT_ALL;
++	filter->fp_ctrl_filter = FILTER_CTRL_ALL;
++	filter->fp_data_filter = FILTER_DATA_ALL;
 +
 +	filter->enable_mo = 1;
 +	filter->mo_mgmt_filter = FILTER_MGMT_ACTION | FILTER_MGMT_ACT_NO_ACK;

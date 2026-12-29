@@ -411,7 +411,7 @@ MODULE_PARM_DESC(awdl_ndi_raw_encap, "Switch NDI vdev TX encap to RAW 802.11 (0/
 \t\t\tif (p_slot && dp_soc &&
 \t\t\t    cdp_find_peer_exist_on_vdev(dp_soc, id, data + 4)) {
 \t\t\t\tqdf_nbuf_t dp_nbuf =
-\t\t\t\t\tqdf_nbuf_alloc(NULL, len + 64, 32, 4, false);
+\t\t\t\t\tqdf_nbuf_alloc(NULL, len + 256, 128, 4, false);
 
 \t\t\t\tif (dp_nbuf) {
 \t\t\t\t\tstruct cdp_tx_exception_metadata tx_exc = { 0 };
