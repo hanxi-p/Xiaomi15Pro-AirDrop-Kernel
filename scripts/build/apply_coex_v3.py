@@ -140,6 +140,20 @@ def patch_dp_tx(path: Path) -> None:
 \t\t\tgoto failure;
 \t\t}"""
     text = replace_once(text, old_htt, new_htt, "dp_tx.c:diag_htt_meta")
+
+    old_call = """\t/* Setup Tx descriptor for an MSDU, and MSDU extension descriptor */
+\ttx_desc = dp_tx_prepare_desc_single(vdev, nbuf, tx_q->desc_pool_id,"""
+    new_call = """\t/* On Peach (BE), NDI vdev may map to an unpopulated desc_pool_id (e.g. 2/3);
+\t * redirect NDI DP TX to initialized pool 0 / TCL ring 0.
+\t */
+\tif (qdf_unlikely(vdev->opmode == wlan_op_mode_ndi)) {
+\t\ttx_q->desc_pool_id = 0;
+\t\ttx_q->ring_id = 0;
+\t}
+
+\t/* Setup Tx descriptor for an MSDU, and MSDU extension descriptor */
+\ttx_desc = dp_tx_prepare_desc_single(vdev, nbuf, tx_q->desc_pool_id,"""
+    text = replace_once(text, old_call, new_call, "dp_tx.c:ndi_pool0_redirect")
     path.write_text(text, encoding="utf-8", newline="\n")
 
 
