@@ -300,6 +300,23 @@ OUT_V6="$OUT_DIR/phase3_v6_audit.txt"
     "$WORK_DIR/qcacld-3.0/core/hdd/src/wlan_hdd_nan_datapath.c" || true
   echo "--- grep NDI RX path in wlan_hdd_tx_rx.c ---"
   grep -n -C 8 -E "QDF_NDI_MODE|NDI" "$WORK_DIR/qcacld-3.0/core/hdd/src/wlan_hdd_tx_rx.c" || true
+
+  echo ""
+  echo "================================================================="
+  echo "9. Exact signatures for v6 patches (dp_tx_get_queue, dp_tx_send_msdu_multiple, dp_peer_find_hash_find, addba_requestprocess, wma_send_peer_assoc VHT)"
+  echo "================================================================="
+  echo "--- 9a. dp_tx.c: dp_tx_get_queue ---"
+  grep -n -A 45 -E "^(static )?.*dp_tx_get_queue\(" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/dp_tx.c" | head -n 60 || true
+  echo "--- 9b. dp_tx.c: dp_tx_send_msdu_multiple ---"
+  grep -n -A 50 -E "^(static )?.*dp_tx_send_msdu_multiple\(" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/dp_tx.c" | head -n 65 || true
+  echo "--- 9c. dp_peer_find_hash_find prototype & callers in dp_be_tx.c ---"
+  grep -rn -n -A 10 "dp_peer_find_hash_find(" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/dp_internal.h" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/dp_peer.h" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/be/dp_be_tx.c" 2>/dev/null | head -n 80 || true
+  echo "--- 9d. dp/inc addba_requestprocess ---"
+  grep -rn -n -A 15 "addba_requestprocess" "$WORK_DIR/qca-wifi-host-cmn/dp/inc/" || true
+  echo "--- 9e. wma_mgmt.c: lines 1770-1890 of wma_send_peer_assoc ---"
+  sed -n '1770,1890p' "$WORK_DIR/qcacld-3.0/core/wma/src/wma_mgmt.c" || true
+  echo "--- 9f. dp_be_tx.c: includes (first 50 lines) ---"
+  head -n 50 "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/be/dp_be_tx.c" || true
 } > "$OUT_V6"
 
 ls -lh "$OUT" "$OUT_COEX" "$OUT_V6"
