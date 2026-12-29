@@ -94,6 +94,34 @@ echo "[2b] Dumping upstream driver references to $OUT_DIR/driver_refs.txt..."
   grep -rn -A 25 "enum phy_ch_width {" "$WORK_DIR/src/wlan/qca-wifi-host-cmn" | head -n 40 || true
 } > "$OUT_DIR/driver_refs.txt"
 
+echo "[2c] Dumping Phase 3 NDI Block-Ack references to $OUT_DIR/phase3_ndi_refs.txt..."
+{
+  echo "=== wma_add_sta_ndi_mode ==="
+  grep -rn -A 75 "static QDF_STATUS wma_add_sta_ndi_mode(" "$WORK_DIR/src/wlan/qcacld-3.0/core/wma/src/wma_nan_datapath.c" || true
+  echo ""
+  echo "=== wma_create_peer body ==="
+  grep -rn -A 75 "^QDF_STATUS wma_create_peer(" "$WORK_DIR/src/wlan/qcacld-3.0/core/wma/src/wma_dev_if.c" || true
+  echo ""
+  echo "=== wma_send_peer_assoc ==="
+  grep -rn -A 25 "wma_send_peer_assoc(" "$WORK_DIR/src/wlan/qcacld-3.0/core/wma/src/wma_dev_if.c" "$WORK_DIR/src/wlan/qcacld-3.0/core/wma/inc" | head -n 70 || true
+  echo ""
+  echo "=== hdd_ndp_new_peer_handler ==="
+  grep -rn -A 75 "^int hdd_ndp_new_peer_handler(" "$WORK_DIR/src/wlan/qcacld-3.0/core/hdd/src/wlan_hdd_nan_datapath.c" || true
+  echo ""
+  echo "=== hdd_ndp_peer_departed_handler ==="
+  grep -rn -A 45 "^void hdd_ndp_peer_departed_handler(" "$WORK_DIR/src/wlan/qcacld-3.0/core/hdd/src/wlan_hdd_nan_datapath.c" || true
+  echo ""
+  echo "=== WMI_PEER_TYPE_NAN_DATA & ENCAP/DECAP ==="
+  grep -rn -E "WMI_PEER_TYPE_NAN_DATA|WMI_VDEV_PARAM_RX_DECAP_TYPE|WMI_VDEV_PARAM_TX_ENCAP_TYPE|htt_cmn_pkt_type_raw" \
+    "$WORK_DIR/src/wlan/fw-api" "$WORK_DIR/src/wlan/qca-wifi-host-cmn/wmi" "$WORK_DIR/src/wlan/qcacld-3.0/core/wma" | head -n 60 || true
+  echo ""
+  echo "=== dp_tx_send / cdp_tx_send signatures ==="
+  grep -rn -A 15 "dp_tx_send(" "$WORK_DIR/src/wlan/qca-wifi-host-cmn/dp/wifi3.0" | head -n 45 || true
+  echo ""
+  echo "=== hdd_hard_start_xmit NDI ==="
+  grep -rn -C 8 "QDF_NDI_MODE" "$WORK_DIR/src/wlan/qcacld-3.0/core/hdd/src/wlan_hdd_tx_rx.c" | head -n 45 || true
+} > "$OUT_DIR/phase3_ndi_refs.txt"
+
 # 3. Prepare kernel output directory matching Xiaomi 15 Pro (haotian) 6.6.118 GKI ABI
 echo "[3/6] Preparing kbuild-out for 6.6.118${LOCALVERSION_ANDROID}..."
 export PATH="$CLANG_DIR/bin:$PBT_DIR/bin:$BT_DIR/bin:$PATH"

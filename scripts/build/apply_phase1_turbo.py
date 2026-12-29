@@ -106,6 +106,7 @@ static int hdd_awdl_apply_mon_chan(struct hdd_adapter *mon,
 \t\t\t\t   uint32_t freq, uint32_t req_bw)
 {
 \tstruct hdd_monitor_ctx *ctx;
+\tstruct wlan_channel *des_chan;
 \tenum phy_ch_width width;
 \tuint16_t eff_bw;
 \tint ret;
@@ -117,6 +118,28 @@ static int hdd_awdl_apply_mon_chan(struct hdd_adapter *mon,
 \t\treturn -ENODEV;
 
 \thdd_awdl_resolve_bw(freq, req_bw, &width, &eff_bw);
+
+\t/* Avoid Qualcomm stock wlan_hdd_set_mon_chan() bug: when (freq, bw) is
+\t * already active, the loop hits `continue` with status=QDF_STATUS_E_INVAL
+\t * (-22), falsely triggering our 20 MHz fallback.
+\t */
+\tif (mon->deflink->vdev &&
+\t    QDF_IS_STATUS_SUCCESS(wlan_vdev_is_up_active_state(mon->deflink->vdev))) {
+\t\tdes_chan = wlan_vdev_mlme_get_des_chan(mon->deflink->vdev);
+\t\tif (des_chan && des_chan->ch_freq == freq &&
+\t\t    des_chan->ch_width == width) {
+\t\t\tctx->freq = freq;
+\t\t\tctx->bandwidth = width;
+\t\t\tctx->phy_mode = hdd_cfg_xlate_to_csr_phy_mode(
+\t\t\t\tfreq >= 5000 ? eHDD_DOT11_MODE_11ac : eHDD_DOT11_MODE_11n);
+\t\t\tWRITE_ONCE(hdd_awdl_freq_mhz, freq);
+\t\t\tWRITE_ONCE(hdd_awdl_bw_mhz, eff_bw);
+\t\t\twma_awdl_bridge_set_freq((uint16_t)freq);
+\t\t\twma_awdl_bridge_set_bw(eff_bw);
+\t\t\treturn 0;
+\t\t}
+\t}
+
 \tctx->freq = freq;
 \tctx->bandwidth = width;
 \tctx->phy_mode = hdd_cfg_xlate_to_csr_phy_mode(
@@ -130,6 +153,7 @@ static int hdd_awdl_apply_mon_chan(struct hdd_adapter *mon,
 \t\tret = wlan_hdd_set_mon_chan(mon);
 \t}
 \tif (!ret) {
+\t\tWRITE_ONCE(hdd_awdl_freq_mhz, freq);
 \t\tWRITE_ONCE(hdd_awdl_bw_mhz, eff_bw);
 \t\twma_awdl_bridge_set_bw(eff_bw);
 \t\tpr_info("AWDL: applied mon chan freq=%u bw=%u phy=%s\\n",
@@ -232,7 +256,59 @@ static const struct kernel_param_ops hdd_awdl_bw_ops = {
 \t.set = hdd_awdl_bw_set, .get = hdd_awdl_bw_get,
 };
 module_param_cb(awdl_bw, &hdd_awdl_bw_ops, NULL, 0644);
-MODULE_PARM_DESC(awdl_bw, "AWDL monitor bandwidth in MHz (20/40/80, default 20; auto-fallback to 20)");"""
+MODULE_PARM_DESC(awdl_bw, "AWDL monitor bandwidth in MHz (20/40/80, default 20; auto-fallback to 20)");
+
+/* Module parameter: awdl_chan_bw ("<freq_or_ch> <bw>") for atomic single-WMI switch */
+static int hdd_awdl_chan_bw_set(const char *val, const struct kernel_param *kp)
+{
+\tunsigned int raw_freq = 0, bw = 20;
+\tuint32_t freq;
+\tstruct hdd_adapter *mon;
+\tstruct osif_vdev_sync *sync;
+\tint n, ret = 0;
+
+\t(void)kp;
+\tn = sscanf(val, "%u %u", &raw_freq, &bw);
+\tif (n < 1)
+\t\treturn -EINVAL;
+\tif (n == 1)
+\t\tbw = READ_ONCE(hdd_awdl_bw_mhz);
+\tif (bw != 20 && bw != 40 && bw != 80)
+\t\treturn -EINVAL;
+\tfreq = hdd_awdl_normalize_freq(raw_freq);
+\tif (!freq)
+\t\treturn -EINVAL;
+
+\tmutex_lock(&hdd_awdl_lock);
+\tmon = hdd_awdl_mon_adapter;
+\tif (mon && test_bit(DEVICE_IFACE_OPENED, &mon->event_flags)) {
+\t\tret = osif_vdev_sync_trans_start_wait(mon->dev, &sync);
+\t\tif (!ret) {
+\t\t\tret = hdd_awdl_apply_mon_chan(mon, freq, bw);
+\t\t\tosif_vdev_sync_trans_stop(sync);
+\t\t}
+\t} else {
+\t\tWRITE_ONCE(hdd_awdl_freq_mhz, freq);
+\t\tWRITE_ONCE(hdd_awdl_bw_mhz, bw);
+\t\twma_awdl_bridge_set_freq((uint16_t)freq);
+\t\twma_awdl_bridge_set_bw((uint16_t)bw);
+\t}
+\tmutex_unlock(&hdd_awdl_lock);
+\treturn ret;
+}
+
+static int hdd_awdl_chan_bw_get(char *buf, const struct kernel_param *kp)
+{
+\t(void)kp;
+\treturn scnprintf(buf, 32, "%u %u\\n",
+\t\t\t READ_ONCE(hdd_awdl_freq_mhz),
+\t\t\t READ_ONCE(hdd_awdl_bw_mhz));
+}
+static const struct kernel_param_ops hdd_awdl_chan_bw_ops = {
+\t.set = hdd_awdl_chan_bw_set, .get = hdd_awdl_chan_bw_get,
+};
+module_param_cb(awdl_chan_bw, &hdd_awdl_chan_bw_ops, NULL, 0644);
+MODULE_PARM_DESC(awdl_chan_bw, "Atomic AWDL channel and bandwidth switch: '<freq_or_ch> <20|40|80>'");"""
     text = replace_once(text, old, new, "wlan_hdd_awdl.h:awdl_bw")
 
     # 6. Extend awdl_status buffer and include bw=%u

@@ -1,4 +1,4 @@
-name: Build Haotian AWDL Kernel Module (Phase 1 Turbo)
+name: Build Haotian AWDL Kernel (Phase 1.5) & owly (Phase 2)
 
 on:
   workflow_dispatch:
@@ -44,20 +44,66 @@ jobs:
           BUILD_AWDL: "1"
         run: |
           sed -i 's/\r$//' scripts/build/build_haotian_ko.sh
-          mkdir -p "$WORK_DIR"
-          if [[ -d "$HOME/work/toolchains" ]]; then
-            ln -sfn "$HOME/work/toolchains" "$WORK_DIR/toolchains"
-          else
-            mkdir -p "$HOME/work/toolchains"
-            ln -sfn "$HOME/work/toolchains" "$WORK_DIR/toolchains"
-          fi
+          mkdir -p "$WORK_DIR" "$HOME/work/toolchains"
+          ln -sfn "$HOME/work/toolchains" "$WORK_DIR/toolchains"
           bash scripts/build/build_haotian_ko.sh
 
-      - name: Upload build artifacts
+      - name: Upload kernel build artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: haotian-awdl-ko-phase1
+          name: haotian-awdl-ko-phase2
           path: out/
+          if-no-files-found: warn
+          retention-days: 14
+
+  build-owly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            python3 git curl clang llvm lld build-essential pkg-config ca-certificates
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable + aarch64-unknown-linux-musl
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup target add aarch64-unknown-linux-musl
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-owly-phase2-${{ hashFiles('scripts/build/apply_phase2_owly.py') }}
+          restore-keys: |
+            cargo-owly-phase2-
+
+      - name: Test & build static ARM64 owly (Phase 2)
+        env:
+          WORK_DIR: ${{ runner.temp }}/owly-work
+          OUT_DIR: ${{ github.workspace }}/out-owly
+        run: |
+          sed -i 's/\r$//' scripts/build/build_owly_phase2.sh
+          bash scripts/build/build_owly_phase2.sh
+
+      - name: Upload owly artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: haotian-owly-phase2
+          path: out-owly/
           if-no-files-found: warn
           retention-days: 14
