@@ -69,14 +69,46 @@ static DEFINE_MUTEX(awdl_peer_mutex);
 static struct awdl_ndi_peer awdl_peers[AWDL_MAX_PEERS];
 static unsigned int awdl_dp_tx;
 static unsigned int awdl_peer_assoc;
+static unsigned int awdl_auto_peer;
+static unsigned long awdl_auto_peer_fail_until;
 static bool awdl_ndi_raw_encap_active;
 static atomic64_t awdl_tx_dp_ok = ATOMIC64_INIT(0);
 static atomic64_t awdl_tx_dp_fail = ATOMIC64_INIT(0);
 
-module_param(awdl_dp_tx, uint, 0644);
-MODULE_PARM_DESC(awdl_dp_tx, "Route unicast QoS Data to NDI peers (0=off, 1=cdp_tx_send_exc q0, 2=direct cdp_tx_send q0)");
+static int awdl_dp_tx_set(const char *val, const struct kernel_param *kp)
+{
+\tunsigned int mode;
+\tint rc;
+
+\t(void)kp;
+\trc = kstrtouint(val, 0, &mode);
+\tif (rc)
+\t\treturn rc;
+\tif (mode > 1) {
+\t\tpr_warn("AWDLDP: rejecting awdl_dp_tx=%u (mode 2 removed for TQM safety; use 0 or 1)\\n",
+\t\t\tmode);
+\t\treturn -EINVAL;
+\t}
+\tWRITE_ONCE(awdl_dp_tx, mode);
+\treturn 0;
+}
+
+static int awdl_dp_tx_get(char *buf, const struct kernel_param *kp)
+{
+\t(void)kp;
+\treturn scnprintf(buf, 16, "%u\\n", READ_ONCE(awdl_dp_tx));
+}
+
+static const struct kernel_param_ops awdl_dp_tx_ops = {
+\t.set = awdl_dp_tx_set,
+\t.get = awdl_dp_tx_get,
+};
+module_param_cb(awdl_dp_tx, &awdl_dp_tx_ops, NULL, 0644);
+MODULE_PARM_DESC(awdl_dp_tx, "Route unicast QoS Data to NDI peers (0=off, 1=cdp_tx_send_exc q0; mode 2 removed for TQM safety)");
 module_param(awdl_peer_assoc, uint, 0644);
 MODULE_PARM_DESC(awdl_peer_assoc, "Send WMI peer_assoc with HT/VHT 80MHz caps on awdl_peer_add (0/1, default 0)");
+module_param(awdl_auto_peer, uint, 0644);
+MODULE_PARM_DESC(awdl_auto_peer, "Auto-register remote NDI peer + optional peer_assoc + REO ADDBA win=64 on unicast QoS Data (0/1, default 0)");
 
 static struct awdl_ndi_peer *awdl_peer_find_locked(uint8_t vdev_id,
 \t\t\t\t\t\t   const uint8_t *mac)
@@ -501,10 +533,48 @@ MODULE_PARM_DESC(awdl_ndi_raw_encap, "Switch NDI vdev TX encap to RAW 802.11 (0/
 """
     text = replace_once(text, old, new, "wma_awdl_bridge.h:phase3_block")
 
-    # 2. Optional DP TX fast-path in awdl_bridge_worker() before WMI_MGMT_TX
+    # 2. Optional auto-peer registration + safe DP TX fast-path in awdl_bridge_worker() before WMI_MGMT_TX
     old = """\t\tpeer = awdl_get_ndi_self_peer(wma, item->vdev);"""
-    new = """\t\t/* Phase 3 fast path: submit unicast QoS Data via cdp_tx_send_exc()
-\t\t * when explicitly enabled AND NDI TX encap is RAW 802.11.
+    new = """\t\t/* Phase 3 v7: zero-touch auto-registration of remote NDI peer
+\t\t * (+ optional wma_send_peer_assoc if awdl_peer_assoc=1) + REO
+\t\t * HW RX Block-Ack (tid=0 win=64) on unicast QoS Data frames.
+\t\t */
+\t\tif (READ_ONCE(awdl_auto_peer) &&
+\t\t    data[0] == 0x88 && data[1] == 0x00 && !(data[4] & 1u)) {
+\t\t\tstruct awdl_ndi_peer *ap_slot;
+
+\t\t\tspin_lock_irqsave(&awdl_bridge_lock, flags);
+\t\t\tap_slot = awdl_peer_find_locked(id, data + 4);
+\t\t\tspin_unlock_irqrestore(&awdl_bridge_lock, flags);
+
+\t\t\tif (!ap_slot &&
+\t\t\t    time_after_eq(jiffies,
+\t\t\t\t\t  READ_ONCE(awdl_auto_peer_fail_until))) {
+\t\t\t\tint arc = wma_awdl_peer_add_mac(data + 4);
+
+\t\t\t\tif (arc == 0) {
+\t\t\t\t\tvoid *ap_soc = cds_get_context(QDF_MODULE_ID_SOC);
+\t\t\t\t\tint brc = ap_soc ?
+\t\t\t\t\t\tcdp_addba_requestprocess(ap_soc,
+\t\t\t\t\t\t\t\t\t data + 4,
+\t\t\t\t\t\t\t\t\t id, 1,
+\t\t\t\t\t\t\t\t\t 0, 0,
+\t\t\t\t\t\t\t\t\t 64, 0) :
+\t\t\t\t\t\t-ENODEV;
+
+\t\t\t\t\tpr_info("AWDLPEER: auto-registered %pM vdev=%u assoc=%u addba_rc=%d\\n",
+\t\t\t\t\t\tdata + 4, id,
+\t\t\t\t\t\tREAD_ONCE(awdl_peer_assoc), brc);
+\t\t\t\t} else if (arc != -EEXIST) {
+\t\t\t\t\tWRITE_ONCE(awdl_auto_peer_fail_until,
+\t\t\t\t\t\t   jiffies + 5 * HZ);
+\t\t\t\t}
+\t\t\t}
+\t\t}
+
+\t\t/* Phase 3 fast path: submit unicast QoS Data via cdp_tx_send_exc()
+\t\t * (to_fw=1) when explicitly enabled AND NDI TX encap is RAW 802.11.
+\t\t * Mode 2 (cdp_tx_send, to_fw=0) removed after live TQM SSR proof.
 \t\t * Falls back transparently to WMI_MGMT_TX on any failure.
 \t\t */
 \t\tif (READ_ONCE(awdl_dp_tx) &&
@@ -512,7 +582,6 @@ MODULE_PARM_DESC(awdl_ndi_raw_encap, "Switch NDI vdev TX encap to RAW 802.11 (0/
 \t\t    data[0] == 0x88 && data[1] == 0x00 && !(data[4] & 1u)) {
 \t\t\tstruct awdl_ndi_peer *p_slot;
 \t\t\tvoid *dp_soc = cds_get_context(QDF_MODULE_ID_SOC);
-\t\t\tunsigned int dp_mode = READ_ONCE(awdl_dp_tx);
 
 \t\t\tspin_lock_irqsave(&awdl_bridge_lock, flags);
 \t\t\tp_slot = awdl_peer_find_locked(id, data + 4);
@@ -531,16 +600,12 @@ MODULE_PARM_DESC(awdl_ndi_raw_encap, "Switch NDI vdev TX encap to RAW 802.11 (0/
 \t\t\t\t\t       data, len);
 \t\t\t\t\tskb_set_queue_mapping(dp_nbuf, 0);
 
-\t\t\t\t\tif (dp_mode == 2) {
-\t\t\t\t\t\tcdp_tx_send(dp_soc, id, dp_nbuf);
-\t\t\t\t\t} else {
-\t\t\t\t\t\ttx_exc.peer_id = CDP_INVALID_PEER;
-\t\t\t\t\t\ttx_exc.tid = 0;
-\t\t\t\t\t\ttx_exc.tx_encap_type = htt_cmn_pkt_type_raw;
-\t\t\t\t\t\ttx_exc.sec_type = cdp_sec_type_none;
-\t\t\t\t\t\trem = cdp_tx_send_exc(dp_soc, id, dp_nbuf,
-\t\t\t\t\t\t\t\t      &tx_exc);
-\t\t\t\t\t}
+\t\t\t\t\ttx_exc.peer_id = CDP_INVALID_PEER;
+\t\t\t\t\ttx_exc.tid = 0;
+\t\t\t\t\ttx_exc.tx_encap_type = htt_cmn_pkt_type_raw;
+\t\t\t\t\ttx_exc.sec_type = cdp_sec_type_none;
+\t\t\t\t\trem = cdp_tx_send_exc(dp_soc, id, dp_nbuf,
+\t\t\t\t\t\t\t      &tx_exc);
 \t\t\t\t\tif (!rem) {
 \t\t\t\t\t\tcds_packet_free(buf);
 \t\t\t\t\t\tatomic64_inc(&awdl_tx_dp_ok);
