@@ -574,6 +574,44 @@ def patch_standalone(path: Path) -> None:
     path.write_text(text, encoding="utf-8", newline="\n")
 
 
+def patch_fake_radio(path: Path) -> None:
+    text = path.read_text(encoding="utf-8")
+    old = """            .map(|mac| PeerInfo {
+                mac,
+                name: String::new(),
+                devclass: 0,
+                rssi: None,
+            })"""
+    new = """            .map(|mac| PeerInfo {
+                mac,
+                name: String::new(),
+                devclass: 0,
+                rssi: None,
+                preferred_5g_channel: None,
+            })"""
+    text = replace_once(text, old, new, "fake.rs:PeerInfo")
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def patch_injection_test(path: Path) -> None:
+    text = path.read_text(encoding="utf-8")
+    old = """            let phone = PeerInfo {
+                mac: PHONE.parse().unwrap(),
+                name: "iPhone".into(),
+                devclass: 2,
+                rssi: None,
+            };"""
+    new = """            let phone = PeerInfo {
+                mac: PHONE.parse().unwrap(),
+                name: "iPhone".into(),
+                devclass: 2,
+                rssi: None,
+                preferred_5g_channel: None,
+            };"""
+    text = replace_once(text, old, new, "tests/injection.rs:PeerInfo")
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("omdrop_dir", type=Path)
@@ -586,6 +624,8 @@ def main() -> int:
     patch_driver(root / "crates/owly-awdl/src/driver.rs")
     patch_native(root / "crates/owly-radio/src/native.rs")
     patch_standalone(root / "crates/owly-cli/src/standalone.rs")
+    patch_fake_radio(root / "crates/owly-radio/src/fake.rs")
+    patch_injection_test(root / "crates/owly-radio/tests/injection.rs")
     print("Phase 2 owly patches applied cleanly.")
     return 0
 
