@@ -119,5 +119,56 @@ OUT="$OUT_DIR/upstream_phase3_audit.txt"
     "$WORK_DIR/qcacld-3.0/core/wma/inc/" | head -n 40 || true
 } > "$OUT"
 
-ls -lh "$OUT"
-wc -l "$OUT"
+OUT_COEX="$OUT_DIR/dp_mon_coex_audit.txt"
+{
+  echo "================================================================="
+  echo "1. dp/wifi3.0/monitor/dp_mon_filter.c (ring cfg & filter setup)"
+  echo "================================================================="
+  grep -n -E "^(QDF_STATUS|void|int|static|bool)" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/monitor/dp_mon_filter.c" | head -n 100 || true
+  echo "--- dp_mon_ht2_rx_ring_cfg ---"
+  sed -n '280,460p' "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/monitor/dp_mon_filter.c" || true
+  echo "--- dp_mon_filter_set_mon_mode_filters / update ---"
+  grep -n -A 45 -E "dp_mon_filter_set_mon_mode_filters\(|dp_mon_filter_update\(|dp_mon_filter_setup_mon_mode\(|dp_mon_filter_reset_mon_mode\(" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/monitor/dp_mon_filter.c" || true
+
+  echo ""
+  echo "================================================================="
+  echo "2. dp/wifi3.0/monitor/1.0/dp_mon_1.0.c & dp_mon_filter_1.0.c"
+  echo "================================================================="
+  ls -la "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/monitor/" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/monitor/1.0/" || true
+  grep -rn -n -C 8 -E "rxdma1_enable|rx_mac_buf_ring|dp_get_rxdma_ring|dp_mon_ht2_rx_ring_cfg|QDF_MONITOR_FLAG_OTHER_BSS|REO_DESTINATION_RING|rx_dest_ring" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/monitor/" | head -n 220 || true
+
+  echo ""
+  echo "================================================================="
+  echo "3. dp/wifi3.0/dp_htt.c (HTT_RX_RING_SELECTION_CFG / rx_mon)"
+  echo "================================================================="
+  grep -n -A 55 -E "dp_htt_h2t_send_rx_ring_cfg_msg\(|dp_htt_rx_ring_cfg|htt_h2t_rx_ring_cfg" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/dp_htt.c" | head -n 160 || true
+
+  echo ""
+  echo "================================================================="
+  echo "4. TARGET_TYPE_PEACH / rx_dest_ring / rxdma / mon_vdev in dp/"
+  echo "================================================================="
+  grep -rn -C 5 -E "TARGET_TYPE_PEACH|mon_flags|OTHER_BSS|enable_fp|enable_mo|rxdma1_enable" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/monitor/dp_mon_filter.c" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/monitor/1.0/" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/be/" | head -n 220 || true
+
+  echo ""
+  echo "================================================================="
+  echo "5. dp/wifi3.0/monitor/1.0/dp_rx_mon_dest_1.0.c (lmac / status / dest)"
+  echo "================================================================="
+  grep -n -E "^(QDF_STATUS|void|int|static|uint32_t)" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/monitor/1.0/dp_rx_mon_dest_1.0.c" | head -n 80 || true
+  sed -n '1845,1930p' "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/monitor/1.0/dp_rx_mon_dest_1.0.c" || true
+
+  echo ""
+  echo "================================================================="
+  echo "6. dp_htt.c: dp_htt_rxdma_ring_wmask_cfg & HTT ring select enums"
+  echo "================================================================="
+  grep -rn -A 35 -E "dp_htt_rxdma_ring_wmask_cfg\(|enum htt_rx_filter_ring_selection|rx_pkt_tlv_size" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/dp_htt.c" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/monitor/" | head -n 120 || true
+} > "$OUT_COEX"
+
+ls -lh "$OUT" "$OUT_COEX"
+wc -l "$OUT" "$OUT_COEX"
