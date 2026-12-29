@@ -89,6 +89,38 @@ def patch_dp_mon_filter(path: Path) -> None:
 
 \tqdf_mem_zero(filter, sizeof(*filter));"""
     text = replace_once(text, old_body, new_body, "dp_mon_filter.c:merge_stock_filter")
+
+    old_rings = """static void
+dp_update_num_mac_rings(struct dp_soc *soc, int *mon_mac_rings)
+{
+\tif (soc->cdp_soc.ol_ops->get_con_mode &&
+\t    soc->cdp_soc.ol_ops->get_con_mode() ==
+\t    QDF_GLOBAL_MISSION_MODE &&
+\t    (QDF_MONITOR_FLAG_OTHER_BSS & soc->mon_flags)) {
+\t\t*mon_mac_rings = 1;
+\t} else {
+\t\tdp_update_num_mac_rings_for_dbs(soc, mon_mac_rings);
+\t}
+}"""
+    new_rings = """static void
+dp_update_num_mac_rings(struct dp_soc *soc, int *mon_mac_rings)
+{
+\tif (hdd_awdl_mon_coexist_owned()) {
+\t\tdp_update_num_mac_rings_for_dbs(soc, mon_mac_rings);
+\t\tpr_info_once("AWDLCOEX: dual-lmac mon_status rings=%d\\n",
+\t\t\t     *mon_mac_rings);
+\t\treturn;
+\t}
+\tif (soc->cdp_soc.ol_ops->get_con_mode &&
+\t    soc->cdp_soc.ol_ops->get_con_mode() ==
+\t    QDF_GLOBAL_MISSION_MODE &&
+\t    (QDF_MONITOR_FLAG_OTHER_BSS & soc->mon_flags)) {
+\t\t*mon_mac_rings = 1;
+\t} else {
+\t\tdp_update_num_mac_rings_for_dbs(soc, mon_mac_rings);
+\t}
+}"""
+    text = replace_once(text, old_rings, new_rings, "dp_mon_filter.c:dual_lmac_mon_status")
     path.write_text(text, encoding="utf-8", newline="\n")
 
 
