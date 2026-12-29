@@ -273,6 +273,38 @@ def patch_dp_be_tx(path: Path) -> None:
     path.write_text(text, encoding="utf-8", newline="\n")
 
 
+def patch_dp_rx(path: Path) -> None:
+    text = path.read_text(encoding="utf-8")
+
+    old_fn = """QDF_STATUS dp_rx_deliver_to_stack(struct dp_soc *soc,
+\t\t\t\t  struct dp_vdev *vdev,
+\t\t\t\t  struct dp_txrx_peer *txrx_peer,
+\t\t\t\t  qdf_nbuf_t nbuf_head,
+\t\t\t\t  qdf_nbuf_t nbuf_tail)
+{
+\tif (dp_rx_validate_rx_callbacks(soc, vdev, txrx_peer, nbuf_head) !="""
+    new_fn = """extern bool hdd_awdl_ndi_rx_bridge_deliver(qdf_nbuf_t nbuf_head,
+\t\t\t\t\t   uint8_t rx_decap_type);
+
+QDF_STATUS dp_rx_deliver_to_stack(struct dp_soc *soc,
+\t\t\t\t  struct dp_vdev *vdev,
+\t\t\t\t  struct dp_txrx_peer *txrx_peer,
+\t\t\t\t  qdf_nbuf_t nbuf_head,
+\t\t\t\t  qdf_nbuf_t nbuf_tail)
+{
+\t/* Phase 3 v8: bridge NDI hardware RX (REO A-MPDU + HW Block-Ack) directly
+\t * to awdlmon0 before validate/osif_rsim_rx_decap (avoids NULL crash on RAW).
+\t */
+\tif (qdf_unlikely(vdev && vdev->opmode == wlan_op_mode_ndi &&
+\t\t\t hdd_awdl_ndi_rx_bridge_deliver(nbuf_head,
+\t\t\t\t\t\t\tvdev->rx_decap_type)))
+\t\treturn QDF_STATUS_SUCCESS;
+
+\tif (dp_rx_validate_rx_callbacks(soc, vdev, txrx_peer, nbuf_head) !="""
+    text = replace_once(text, old_fn, new_fn, "dp_rx.c:ndi_rx_bridge")
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("cmn_dir", type=Path)
@@ -283,7 +315,8 @@ def main() -> int:
     patch_dp_mon_filter(cmn / "dp/wifi3.0/monitor/dp_mon_filter.c")
     patch_dp_tx(cmn / "dp/wifi3.0/dp_tx.c")
     patch_dp_be_tx(cmn / "dp/wifi3.0/be/dp_be_tx.c")
-    print("Coex v3 + DP TX diagnostics + BE NDI AST lookup applied cleanly.")
+    patch_dp_rx(cmn / "dp/wifi3.0/dp_rx.c")
+    print("Coex v3 + DP TX diagnostics + BE NDI AST lookup + v8 NDI RX bridge applied cleanly.")
     return 0
 
 

@@ -26,16 +26,133 @@ def replace_once(text: str, old: str, new: str, label: str) -> str:
 def patch_awdl_api(path: Path) -> None:
     text = path.read_text(encoding="utf-8")
     old = "int wma_awdl_bridge_set_bw(uint16_t bw_mhz);\n"
-    new = old + "void wma_awdl_peer_del_all(void);\n"
+    new = (
+        old
+        + "void wma_awdl_peer_del_all(void);\n"
+        + "struct sk_buff;\n"
+        + "bool hdd_awdl_ndi_rx_bridge_deliver(struct sk_buff *nbuf_head,\n"
+        + "\t\t\t\t    uint8_t rx_decap_type);\n"
+    )
     text = replace_once(text, old, new, "wlan_awdl_api.h:peer_del_all")
     path.write_text(text, encoding="utf-8", newline="\n")
 
 
 def patch_hdd_awdl(path: Path) -> None:
     text = path.read_text(encoding="utf-8")
-    old = "\tchar stats[320];"
-    new = "\tchar stats[384];"
-    text = replace_once(text, old, new, "wlan_hdd_awdl.h:status_buf_384")
+
+    old_inc = "#include <linux/rtnetlink.h>\n"
+    new_inc = old_inc + "#include <linux/rcupdate.h>\n"
+    text = replace_once(text, old_inc, new_inc, "wlan_hdd_awdl.h:include_rcupdate")
+
+    old_state = "static bool hdd_awdl_mo_data_rx = true;\n"
+    new_state = old_state + """
+/* Phase 3 v8: NDI hardware RX data-ring bridge to awdlmon0 */
+static struct net_device __rcu *awdl_mon_rx_dev;
+static unsigned int awdl_ndi_rx_bridge;
+static atomic64_t awdl_ndi_rx_ok = ATOMIC64_INIT(0);
+static atomic64_t awdl_ndi_rx_drop = ATOMIC64_INIT(0);
+
+module_param(awdl_ndi_rx_bridge, uint, 0644);
+MODULE_PARM_DESC(awdl_ndi_rx_bridge, "Bridge NDI hardware RX frames directly into awdlmon0 (0/1, default 0)");
+
+bool hdd_awdl_ndi_rx_bridge_deliver(struct sk_buff *nbuf_head,
+\t\t\t\t    uint8_t rx_decap_type)
+{
+\tstatic const uint8_t rtap[8] = {
+\t\t0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00
+\t};
+\tstruct net_device *mon_dev;
+\tstruct sk_buff *skb, *next;
+
+\tif (!READ_ONCE(awdl_ndi_rx_bridge))
+\t\treturn false;
+
+\trcu_read_lock();
+\tmon_dev = rcu_dereference(awdl_mon_rx_dev);
+\tif (!mon_dev || !(mon_dev->flags & IFF_UP)) {
+\t\trcu_read_unlock();
+\t\treturn false;
+\t}
+
+\tfor (skb = nbuf_head; skb; skb = next) {
+\t\tnext = skb->next;
+\t\tskb->next = NULL;
+
+\t\tpr_info_once("AWDLRX: ndi_rx decap=%u len=%u hdr=%*ph\\n",
+\t\t\t     rx_decap_type, skb->len,
+\t\t\t     min_t(int, skb->len, 32), skb->data);
+
+\t\tif (skb_cow_head(skb, sizeof(rtap)) < 0) {
+\t\t\tatomic64_inc(&awdl_ndi_rx_drop);
+\t\t\tdev_kfree_skb_any(skb);
+\t\t\tcontinue;
+\t\t}
+\t\tmemcpy(skb_push(skb, sizeof(rtap)), rtap, sizeof(rtap));
+\t\tskb->dev = mon_dev;
+\t\tskb->protocol = htons(ETH_P_802_2);
+\t\tskb->pkt_type = PACKET_OTHERHOST;
+\t\tskb_reset_mac_header(skb);
+\t\tskb_reset_network_header(skb);
+\t\tnetif_rx(skb);
+\t\tatomic64_inc(&awdl_ndi_rx_ok);
+\t}
+\trcu_read_unlock();
+\treturn true;
+}
+"""
+    text = replace_once(text, old_state, new_state, "wlan_hdd_awdl.h:ndi_rx_bridge_fn")
+
+    old_arm = """\tret = wma_awdl_rx_filter_arm(ndi_vdev_id, mon_adapter->mac_addr.bytes,
+\t\t\t\t     (uint16_t)freq);
+\tif (ret)
+\t\tpr_warn("AWDL: rx mac filter arm returned %d (continuing)\\n", ret);
+\treturn 0;"""
+    new_arm = """\trcu_assign_pointer(awdl_mon_rx_dev, mon_adapter->dev);
+
+\tret = wma_awdl_rx_filter_arm(ndi_vdev_id, mon_adapter->mac_addr.bytes,
+\t\t\t\t     (uint16_t)freq);
+\tif (ret)
+\t\tpr_warn("AWDL: rx mac filter arm returned %d (continuing)\\n", ret);
+\treturn 0;"""
+    text = replace_once(text, old_arm, new_arm, "wlan_hdd_awdl.h:arm_mon_rx_dev")
+
+    old_stop = """\twma_awdl_bridge_stop();
+\tpr_info("AWDL: %s stopped\\n", adapter->dev->name);"""
+    new_stop = """\trcu_assign_pointer(awdl_mon_rx_dev, NULL);
+\tsynchronize_rcu();
+\twma_awdl_bridge_stop();
+\tpr_info("AWDL: %s stopped\\n", adapter->dev->name);"""
+    text = replace_once(text, old_stop, new_stop, "wlan_hdd_awdl.h:stop_clear_mon_rx_dev")
+
+    old_td = """\twma_awdl_bridge_stop();
+
+\tif (mon) {"""
+    new_td = """\trcu_assign_pointer(awdl_mon_rx_dev, NULL);
+\tsynchronize_rcu();
+\twma_awdl_bridge_stop();
+
+\tif (mon) {"""
+    text = replace_once(text, old_td, new_td, "wlan_hdd_awdl.h:teardown_clear_mon_rx_dev")
+
+    old_buf = "\tchar stats[320];"
+    new_buf = "\tchar stats[384];"
+    text = replace_once(text, old_buf, new_buf, "wlan_hdd_awdl.h:status_buf_384")
+
+    old_fmt = """\treturn scnprintf(buf, 512,
+\t\t\t "enabled=%u mon=%s up=%u mon_vdev=%d ndi_vdev=%d freq=%u bw=%u mac=%pM %s\\n",
+\t\t\t READ_ONCE(hdd_awdl_enabled) ? 1 : 0,
+\t\t\t mon_name, mon_up ? 1 : 0, mon_vdev, ndi_vdev,
+\t\t\t READ_ONCE(hdd_awdl_freq_mhz), READ_ONCE(hdd_awdl_bw_mhz),
+\t\t\t hdd_awdl_mac_addr, stats);"""
+    new_fmt = """\treturn scnprintf(buf, 512,
+\t\t\t "enabled=%u mon=%s up=%u mon_vdev=%d ndi_vdev=%d freq=%u bw=%u mac=%pM %s ndi_rx=%lld/%lld\\n",
+\t\t\t READ_ONCE(hdd_awdl_enabled) ? 1 : 0,
+\t\t\t mon_name, mon_up ? 1 : 0, mon_vdev, ndi_vdev,
+\t\t\t READ_ONCE(hdd_awdl_freq_mhz), READ_ONCE(hdd_awdl_bw_mhz),
+\t\t\t hdd_awdl_mac_addr, stats,
+\t\t\t (long long)atomic64_read(&awdl_ndi_rx_ok),
+\t\t\t (long long)atomic64_read(&awdl_ndi_rx_drop));"""
+    text = replace_once(text, old_fmt, new_fmt, "wlan_hdd_awdl.h:status_ndi_rx")
     path.write_text(text, encoding="utf-8", newline="\n")
 
 
@@ -72,6 +189,7 @@ static unsigned int awdl_peer_assoc;
 static unsigned int awdl_auto_peer;
 static unsigned long awdl_auto_peer_fail_until;
 static bool awdl_ndi_raw_encap_active;
+static bool awdl_ndi_raw_rx_active;
 static atomic64_t awdl_tx_dp_ok = ATOMIC64_INIT(0);
 static atomic64_t awdl_tx_dp_fail = ATOMIC64_INIT(0);
 
@@ -530,6 +648,81 @@ static const struct kernel_param_ops awdl_ndi_raw_encap_ops = {
 };
 module_param_cb(awdl_ndi_raw_encap, &awdl_ndi_raw_encap_ops, NULL, 0644);
 MODULE_PARM_DESC(awdl_ndi_raw_encap, "Switch NDI vdev TX encap to RAW 802.11 (0/1, default 0)");
+
+static int wma_awdl_ndi_set_raw_rx_locked(bool enable)
+{
+\ttp_wma_handle wma = cds_get_context(QDF_MODULE_ID_WMA);
+\tvoid *soc = cds_get_context(QDF_MODULE_ID_SOC);
+\tcdp_config_param_type val = { 0 };
+\tunsigned long flags;
+\tuint8_t id;
+\tuint32_t decap;
+\tQDF_STATUS status;
+
+\tspin_lock_irqsave(&awdl_bridge_lock, flags);
+\tid = awdl_bridge_id;
+\tspin_unlock_irqrestore(&awdl_bridge_lock, flags);
+
+\tif (!wma || !wma->wmi_handle || !soc || id >= wma->max_bssid ||
+\t    wma->interfaces[id].type != WMI_VDEV_TYPE_NDI) {
+\t\tif (!enable) {
+\t\t\tWRITE_ONCE(awdl_ndi_raw_rx_active, false);
+\t\t\treturn 0;
+\t\t}
+\t\treturn -ENODEV;
+\t}
+
+\tif (enable == READ_ONCE(awdl_ndi_raw_rx_active))
+\t\treturn 0;
+
+\tdecap = enable ? htt_cmn_pkt_type_raw : htt_cmn_pkt_type_ethernet;
+\tstatus = wma_vdev_set_param(wma->wmi_handle, id,
+\t\t\t\t    wmi_vdev_param_rx_decap_type, decap);
+\tif (QDF_IS_STATUS_ERROR(status)) {
+\t\tpr_err("AWDLRX: wma_vdev_set_param(rx_decap=%u) vdev=%u failed status=%d\\n",
+\t\t       decap, id, status);
+\t\treturn -EIO;
+\t}
+
+\tval.cdp_vdev_param_rx_decap = decap;
+\tstatus = cdp_txrx_set_vdev_param(soc, id, CDP_RX_DECAP_TYPE, val);
+\tif (QDF_IS_STATUS_ERROR(status))
+\t\tpr_warn("AWDLRX: CDP_RX_DECAP_TYPE=%u vdev=%u returned %d\\n",
+\t\t\tdecap, id, status);
+
+\tWRITE_ONCE(awdl_ndi_raw_rx_active, enable);
+\tpr_info("AWDLRX: vdev=%u rx_decap=%s (%u)\\n",
+\t\tid, enable ? "RAW" : "ETHERNET", decap);
+\treturn 0;
+}
+
+static int awdl_ndi_raw_rx_set(const char *val, const struct kernel_param *kp)
+{
+\tbool enable;
+\tint rc;
+
+\t(void)kp;
+\trc = kstrtobool(val, &enable);
+\tif (rc)
+\t\treturn rc;
+\tmutex_lock(&awdl_peer_mutex);
+\trc = wma_awdl_ndi_set_raw_rx_locked(enable);
+\tmutex_unlock(&awdl_peer_mutex);
+\treturn rc;
+}
+
+static int awdl_ndi_raw_rx_get(char *buf, const struct kernel_param *kp)
+{
+\t(void)kp;
+\treturn scnprintf(buf, 16, "%u\\n",
+\t\t\t READ_ONCE(awdl_ndi_raw_rx_active) ? 1 : 0);
+}
+static const struct kernel_param_ops awdl_ndi_raw_rx_ops = {
+\t.set = awdl_ndi_raw_rx_set,
+\t.get = awdl_ndi_raw_rx_get,
+};
+module_param_cb(awdl_ndi_raw_rx, &awdl_ndi_raw_rx_ops, NULL, 0644);
+MODULE_PARM_DESC(awdl_ndi_raw_rx, "Switch NDI vdev RX decap to RAW 802.11 (0/1, default 0)");
 """
     text = replace_once(text, old, new, "wma_awdl_bridge.h:phase3_block")
 
@@ -640,6 +833,7 @@ MODULE_PARM_DESC(awdl_ndi_raw_encap, "Switch NDI vdev TX encap to RAW 802.11 (0/
     new = """\twma_awdl_rx_filter_clear(id);
 \tmutex_lock(&awdl_peer_mutex);
 \twma_awdl_ndi_set_raw_encap_locked(false);
+\twma_awdl_ndi_set_raw_rx_locked(false);
 \tmutex_unlock(&awdl_peer_mutex);
 \twma_awdl_peer_del_all();
 
