@@ -107,6 +107,18 @@ pub fn put_vht_capabilities(out: &mut Vec<u8>) {
     if mif {"""
     text = replace_once(text, old, new, "tlv.rs:put_all")
 
+    # Parse Channel Sequence embedded in TLV 4 (SYNC_PARAMS, offset 33) when TLV 18 is absent
+    old = """                kind::SYNC_PARAMS => a.sync = Some(SyncParams::parse(value)?),"""
+    new = """                kind::SYNC_PARAMS => {
+                    a.sync = Some(SyncParams::parse(value)?);
+                    if a.sequence.is_none() && value.len() >= 39 {
+                        if let Ok(seq) = Sequence::parse(&value[33..]) {
+                            a.sequence = Some(seq);
+                        }
+                    }
+                }"""
+    text = replace_once(text, old, new, "tlv.rs:sync_params_seq")
+
     # Update test initializer in tlv.rs so `cargo test -p owly-awdl` passes
     old = """            sequence: &seq,
             election: &e,
@@ -451,7 +463,7 @@ impl HopState {
         let target = self
             .node
             .peers()
-            .filter(|p| p.valid)
+            .filter(|p| p.valid && p.devclass != crate::tlv::devclass::TVOS)
             .filter_map(|p| p.preferred_5g_channel())
             .filter(|(ch, slots)| matches!(*ch, 36 | 40 | 44 | 48 | 149 | 153 | 157 | 161) && *slots >= 2)
             .max_by_key(|(_, slots)| *slots);
@@ -847,7 +859,7 @@ def patch_standalone(path: Path) -> None:
     let tmp = path.with_extension("tmp");
     let mut body = String::new();
     for p in &sorted {
-        if p.has_sequence {
+        if p.has_sequence && p.devclass != 8 {
             body.push_str(&format!("{}\\n", p.mac));
         }
     }
@@ -867,8 +879,8 @@ def patch_standalone(path: Path) -> None:
         let seq_flag = if p.has_sequence { 1 } else { 0 };
         let (ch5, slots5) = p.preferred_5g_channel.unwrap_or((0, 0));
         meta.push_str(&format!(
-            "{}\\t{}\\t{}\\t{}\\t{}\\t{}\\n",
-            p.mac, rssi_s, clean_name, seq_flag, ch5, slots5
+            "{}\\t{}\\t{}\\t{}\\t{}\\t{}\\t{}\\n",
+            p.mac, rssi_s, clean_name, seq_flag, ch5, slots5, p.devclass
         ));
     }
     if std::fs::write(&meta_tmp, meta).is_ok() {
@@ -939,13 +951,14 @@ def patch_standalone(path: Path) -> None:
                                 p.rssi
                             )"""
     new = """                            format!(
-                                "{} ({}%{}, name={:?}, rssi={:?}, 5g={:?})",
+                                "{} ({}%{}, name={:?}, rssi={:?}, 5g={:?}, dc={})",
                                 p.mac,
                                 p.mac.link_local(),
                                 args.tap,
                                 p.name,
                                 p.rssi,
-                                p.preferred_5g_channel
+                                p.preferred_5g_channel,
+                                p.devclass
                             )"""
     text = replace_once(text, old, new, "standalone.rs:log_5g")
 
