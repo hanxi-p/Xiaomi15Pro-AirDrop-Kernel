@@ -172,7 +172,8 @@ echo "Using DATAIPA_INC=$DATAIPA_INC"
 sed -i 's/\r$//' "$REPO_ROOT/scripts/build/gen_ddk_kbuild.py" \
   "$REPO_ROOT/scripts/build/verify_ko_abi.py" \
   "$REPO_ROOT/scripts/build/apply_phase1_turbo.py" \
-  "$REPO_ROOT/scripts/build/apply_phase3_ndi.py"
+  "$REPO_ROOT/scripts/build/apply_phase3_ndi.py" \
+  "$REPO_ROOT/scripts/build/apply_coex_v3.py"
 
 build_variant() {
   local name="$1" src_root="$2" out_ko="$3" out_report="$4"
@@ -235,6 +236,9 @@ if [[ "${BUILD_AWDL:-1}" == "1" ]]; then
 
   python3 "$REPO_ROOT/scripts/build/apply_phase3_ndi.py" \
     "$AWDL_SRC/qcacld-3.0"
+
+  python3 "$REPO_ROOT/scripts/build/apply_coex_v3.py" \
+    "$AWDL_SRC/qca-wifi-host-cmn"
 
   build_variant awdl "$AWDL_SRC" \
     "$OUT_DIR/qca_cld3_peach_v2-awdl.ko" \

@@ -67,13 +67,13 @@ struct awdl_ndi_peer {
 
 static DEFINE_MUTEX(awdl_peer_mutex);
 static struct awdl_ndi_peer awdl_peers[AWDL_MAX_PEERS];
-static bool awdl_dp_tx;
+static unsigned int awdl_dp_tx;
 static bool awdl_ndi_raw_encap_active;
 static atomic64_t awdl_tx_dp_ok = ATOMIC64_INIT(0);
 static atomic64_t awdl_tx_dp_fail = ATOMIC64_INIT(0);
 
-module_param(awdl_dp_tx, bool, 0644);
-MODULE_PARM_DESC(awdl_dp_tx, "Route unicast QoS Data to registered NDI peers via cdp_tx_send_exc (default 0)");
+module_param(awdl_dp_tx, uint, 0644);
+MODULE_PARM_DESC(awdl_dp_tx, "Route unicast QoS Data to NDI peers (0=off, 1=cdp_tx_send_exc q0, 2=direct cdp_tx_send q0)");
 
 static struct awdl_ndi_peer *awdl_peer_find_locked(uint8_t vdev_id,
 \t\t\t\t\t\t   const uint8_t *mac)
@@ -403,6 +403,7 @@ MODULE_PARM_DESC(awdl_ndi_raw_encap, "Switch NDI vdev TX encap to RAW 802.11 (0/
 \t\t    data[0] == 0x88 && data[1] == 0x00 && !(data[4] & 1u)) {
 \t\t\tstruct awdl_ndi_peer *p_slot;
 \t\t\tvoid *dp_soc = cds_get_context(QDF_MODULE_ID_SOC);
+\t\t\tunsigned int dp_mode = READ_ONCE(awdl_dp_tx);
 
 \t\t\tspin_lock_irqsave(&awdl_bridge_lock, flags);
 \t\t\tp_slot = awdl_peer_find_locked(id, data + 4);
@@ -415,17 +416,22 @@ MODULE_PARM_DESC(awdl_ndi_raw_encap, "Switch NDI vdev TX encap to RAW 802.11 (0/
 
 \t\t\t\tif (dp_nbuf) {
 \t\t\t\t\tstruct cdp_tx_exception_metadata tx_exc = { 0 };
-\t\t\t\t\tqdf_nbuf_t rem;
+\t\t\t\t\tqdf_nbuf_t rem = NULL;
 
 \t\t\t\t\tmemcpy(qdf_nbuf_put_tail(dp_nbuf, len),
 \t\t\t\t\t       data, len);
-\t\t\t\t\ttx_exc.peer_id = CDP_INVALID_PEER;
-\t\t\t\t\ttx_exc.tid = 0;
-\t\t\t\t\ttx_exc.tx_encap_type = htt_cmn_pkt_type_raw;
-\t\t\t\t\ttx_exc.sec_type = cdp_sec_type_none;
+\t\t\t\t\tskb_set_queue_mapping(dp_nbuf, 0);
 
-\t\t\t\t\trem = cdp_tx_send_exc(dp_soc, id, dp_nbuf,
-\t\t\t\t\t\t\t      &tx_exc);
+\t\t\t\t\tif (dp_mode == 2) {
+\t\t\t\t\t\tcdp_tx_send(dp_soc, id, dp_nbuf);
+\t\t\t\t\t} else {
+\t\t\t\t\t\ttx_exc.peer_id = CDP_INVALID_PEER;
+\t\t\t\t\t\ttx_exc.tid = 0;
+\t\t\t\t\t\ttx_exc.tx_encap_type = htt_cmn_pkt_type_raw;
+\t\t\t\t\t\ttx_exc.sec_type = cdp_sec_type_none;
+\t\t\t\t\t\trem = cdp_tx_send_exc(dp_soc, id, dp_nbuf,
+\t\t\t\t\t\t\t\t      &tx_exc);
+\t\t\t\t\t}
 \t\t\t\t\tif (!rem) {
 \t\t\t\t\t\tcds_packet_free(buf);
 \t\t\t\t\t\tatomic64_inc(&awdl_tx_dp_ok);
