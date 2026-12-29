@@ -163,11 +163,26 @@ OUT_COEX="$OUT_DIR/dp_mon_coex_audit.txt"
   sed -n '1845,1930p' "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/monitor/1.0/dp_rx_mon_dest_1.0.c" || true
 
   echo ""
-  echo "================================================================="
-  echo "6. dp_htt.c: dp_htt_rxdma_ring_wmask_cfg & HTT ring select enums"
-  echo "================================================================="
+  echo "--- 6. dp_htt.c: dp_htt_rxdma_ring_wmask_cfg & HTT ring select enums ---"
   grep -rn -A 35 -E "dp_htt_rxdma_ring_wmask_cfg\(|enum htt_rx_filter_ring_selection|rx_pkt_tlv_size" \
     "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/dp_htt.c" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/monitor/" | head -n 120 || true
+
+  echo ""
+  echo "================================================================="
+  echo "7. dp_tx_send_msdu_single (Tx_desc prepare Fail) & dp_be_tx.c"
+  echo "================================================================="
+  grep -rn -B 20 -A 25 "Tx_desc prepare Fail" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/" || true
+  echo "--- dp_tx_send_exc / dp_be_tx_send_exc ---"
+  grep -rn -A 45 -E "dp_tx_send_exc\(|dp_tx_send_msdu_single\(" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/dp_tx.c" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/be/dp_be_tx.c" 2>/dev/null | head -n 160 || true
+
+  echo ""
+  echo "================================================================="
+  echo "8. dp_htt.c lines 1255-1450 & dp_mon_filter_1.0.c rx_mon_mode"
+  echo "================================================================="
+  sed -n '1255,1450p' "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/dp_htt.c" || true
+  echo "--- dp_mon_filter_1.0.c setup_rx_mon_mode & update ---"
+  grep -n -A 55 -E "dp_mon_filter_setup_rx_mon_mode_1_0\(|dp_mon_filter_update_1_0\(|dp_mon_filter_set_rx_mon_mode" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/monitor/1.0/dp_mon_filter_1.0.c" || true
 } > "$OUT_COEX"
 
 ls -lh "$OUT" "$OUT_COEX"
