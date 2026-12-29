@@ -317,6 +317,12 @@ OUT_V6="$OUT_DIR/phase3_v6_audit.txt"
   sed -n '1770,1890p' "$WORK_DIR/qcacld-3.0/core/wma/src/wma_mgmt.c" || true
   echo "--- 9f. dp_be_tx.c: includes (first 50 lines) ---"
   head -n 50 "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/be/dp_be_tx.c" || true
+  echo "--- 9g. STA_ENTRY enum & hal_tx_desc_set_index_lookup_override ---"
+  grep -rn -n -C 8 "STA_ENTRY_TDLS_PEER" "$WORK_DIR/qcacld-3.0/core/mac/inc/" | head -n 45 || true
+  grep -rn -n -C 4 "hal_tx_desc_set_index_lookup_override" "$WORK_DIR/qca-wifi-host-cmn/hal/" | head -n 35 || true
+  echo "--- 9h. dp_be_tx.c: check dp_tx_prepare_raw / dp_peer_find_hash_find ---"
+  grep -rn -n -C 3 "dp_be_tx.c" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/be/dp_be_tx.c" | head -n 10 || true
+  grep -n -C 3 "dp_peer_get_ref\|dp_peer_find\|#include" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/be/dp_be_tx.c" | head -n 60 || true
 } > "$OUT_V6"
 
 ls -lh "$OUT" "$OUT_COEX" "$OUT_V6"
