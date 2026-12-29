@@ -136,6 +136,8 @@ def patch_peer(path: Path) -> None:
     pub name: String,
     pub devclass: u8,
     pub rssi: Option<i8>,
+    /// Whether the peer has advertised a Channel Sequence (TLV 18).
+    pub has_sequence: bool,
     /// Dominant 5 GHz channel (>= 36) and its slot count (out of 16) in the peer's sequence.
     pub preferred_5g_channel: Option<(u8, usize)>,
 }"""
@@ -175,6 +177,7 @@ def patch_peer(path: Path) -> None:
             name: self.name.clone(),
             devclass: self.devclass,
             rssi: self.rssi,
+            has_sequence: self.sequence.is_some(),
             preferred_5g_channel: self.preferred_5g_channel(),
         }
     }"""
@@ -185,6 +188,52 @@ def patch_peer(path: Path) -> None:
 
 def patch_node(path: Path) -> None:
     text = path.read_text(encoding="utf-8")
+
+    old = """pub const UNICAST_QUEUE: usize = 128;"""
+    new = """pub const UNICAST_QUEUE: usize = 512;"""
+    text = replace_once(text, old, new, "node.rs:UNICAST_QUEUE")
+
+    old = """    fn multicast_wait(&self, now: Time) -> u64 {
+        let guard = if self.fixed() {
+            UNICAST_GUARD_US
+        } else {
+            MULTICAST_GUARD_US
+        };
+        let wait = self.clock.edge_wait(now, guard);
+        if wait > 0 || self.fixed() || matches!(self.clock.slot(now), 0 | 10) {
+            return wait;
+        }
+        self.clock.next_slot_us(now) + guard
+    }"""
+    new = """    fn multicast_wait(&self, now: Time) -> u64 {
+        let guard = if self.fixed() {
+            UNICAST_GUARD_US
+        } else {
+            MULTICAST_GUARD_US
+        };
+        let wait = self.clock.edge_wait(now, guard);
+        if wait > 0 {
+            return wait;
+        }
+        if self.fixed() {
+            let own = self.cfg.radio.channel.0;
+            let any_overlap = self.peers.values().any(|p| {
+                p.valid
+                    && p.sequence.is_some_and(|s| {
+                        (0..crate::channel::SLOTS).any(|slot| s.channel(slot) == own)
+                    })
+            });
+            if !any_overlap || self.peers.values().any(|p| p.valid && self.same_channel(p, now)) {
+                return 0;
+            }
+            return self.clock.next_slot_us(now) + guard;
+        }
+        if matches!(self.clock.slot(now), 0 | 10) {
+            return 0;
+        }
+        self.clock.next_slot_us(now) + guard
+    }"""
+    text = replace_once(text, old, new, "node.rs:multicast_wait")
 
     old = """    /// Accept PSF-only peers (e.g. Broadcom firmware-native `omdrop-awdl`,
     /// which emits PSFs with Election v2 + Channel Sequence + Version TLVs
@@ -368,13 +417,13 @@ impl HopState {
                 self.node.switch_channel(crate::Channel(self.hop_state.home_ch), self.now());
                 self.hop_state.on_5g = false;
                 self.hop_state.hopped_at = None;
-                self.hop_state.cooldown_until = Some(now_inst + Duration::from_secs(15));
-                tracing::warn!("[HOP] fallback ch {cur_ch} -> ch {} (no RX in 2.5s, cooldown 15s)", self.hop_state.home_ch);
+                self.hop_state.cooldown_until = Some(now_inst + Duration::from_secs(10));
+                tracing::warn!("[HOP] fallback ch {cur_ch} -> ch {} (no RX in 2.5s, cooldown 10s)", self.hop_state.home_ch);
                 return;
             }
-            // Idle return: after 8 s without unicast/data activity or zero valid peers, return to Ch 6.
+            // Idle return: after 12 s without unicast/data activity or zero valid peers, return to Ch 6.
             let any_peer = self.node.peers().any(|p| p.valid);
-            if !any_peer || now_inst.duration_since(self.hop_state.last_activity_at) >= Duration::from_secs(8) {
+            if !any_peer || now_inst.duration_since(self.hop_state.last_activity_at) >= Duration::from_secs(12) {
                 let cb = self.on_hop.as_mut().unwrap();
                 let _ = cb(self.hop_state.home_ch, 20);
                 self.node.switch_channel(crate::Channel(self.hop_state.home_ch), self.now());
@@ -385,18 +434,18 @@ impl HopState {
             return;
         }
 
-        // On home Ch 6: check cooldown and demand burst (>= 12 frames in 1.5 s).
+        // On home Ch 6: check cooldown and demand burst (>= 4 unicast/data frames within 2.5 s).
         if let Some(until) = self.hop_state.cooldown_until
             && now_inst < until
         {
             return;
         }
-        if now_inst.duration_since(self.hop_state.burst_since) >= Duration::from_millis(1500) {
-            self.hop_state.burst_base = activity;
-            self.hop_state.burst_since = now_inst;
-            return;
-        }
-        if activity.saturating_sub(self.hop_state.burst_base) < 12 {
+        let delta = activity.saturating_sub(self.hop_state.burst_base);
+        if delta < 4 {
+            if now_inst.duration_since(self.hop_state.burst_since) >= Duration::from_millis(2500) {
+                self.hop_state.burst_base = activity;
+                self.hop_state.burst_since = now_inst;
+            }
             return;
         }
         let target = self
@@ -428,7 +477,7 @@ impl HopState {
     let mut peers = tokio::time::interval(Duration::from_secs(1));"""
     new = """    let mut stats = tokio::time::interval(STATS_EVERY);
     let mut peers = tokio::time::interval(Duration::from_secs(1));
-    let mut hop_tick = tokio::time::interval(Duration::from_millis(500));"""
+    let mut hop_tick = tokio::time::interval(Duration::from_millis(250));"""
     text = replace_once(text, old, new, "driver.rs:hop_tick_decl")
 
     old = """            _ = stats.tick() => d.log_stats(),
@@ -492,6 +541,270 @@ def patch_native(path: Path) -> None:
     path.write_text(text, encoding="utf-8", newline="\n")
 
 
+def patch_sender(path: Path) -> None:
+    text = path.read_text(encoding="utf-8")
+    old = "pub struct Sender {\n"
+    new = "#[derive(Clone)]\npub struct Sender {\n"
+    text = replace_once(text, old, new, "sender.rs:derive_clone")
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def patch_airdrop_cli(path: Path) -> None:
+    text = path.read_text(encoding="utf-8")
+
+    old = """async fn knock_ports(
+    sender: &Sender,
+    ip: Ipv6Addr,
+    scope_id: u32,
+    limit: Duration,
+) -> io::Result<Option<(SocketAddrV6, sender::Receiver)>> {
+    let deadline = tokio::time::Instant::now() + limit;
+    let mut said = false;
+    let mut last_err: Option<io::Error> = None;
+    loop {
+        for port in AIRDROP_PORTS {
+            let addr = SocketAddrV6::new(ip, port, 0, scope_id);
+            let rem = deadline
+                .saturating_duration_since(tokio::time::Instant::now())
+                .min(Duration::from_secs(3));
+            if rem.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(rem, sender.discover(addr)).await {
+                Ok(Ok(Some(r))) => return Ok(Some((addr, r))),
+                Ok(Ok(None)) => return Ok(None),
+                Ok(Err(e)) => last_err = Some(e),
+                Err(_) => {}
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(last_err.unwrap_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("the receiver didn't open its port within {limit:?}"),
+                )
+            }));
+        }
+        if !said {
+            if let Some(e) = &last_err {
+                eprintln!("waiting for the receiver to open its port ({e})");
+            }
+            said = true;
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+}"""
+    new = """async fn race_discover_ports(
+    sender: &Sender,
+    ip: Ipv6Addr,
+    scope_id: u32,
+    per_attempt: Duration,
+) -> Result<Option<(SocketAddrV6, sender::Receiver)>, Option<io::Error>> {
+    if per_attempt.is_zero() {
+        return Err(None);
+    }
+    let mut set = tokio::task::JoinSet::new();
+    for port in AIRDROP_PORTS {
+        let addr = SocketAddrV6::new(ip, port, 0, scope_id);
+        let s = sender.clone();
+        set.spawn(async move {
+            (addr, tokio::time::timeout(per_attempt, s.discover(addr)).await)
+        });
+    }
+    let mut last_err: Option<io::Error> = None;
+    let mut saw_none = false;
+    while let Some(res) = set.join_next().await {
+        match res {
+            Ok((addr, Ok(Ok(Some(r))))) => {
+                set.abort_all();
+                return Ok(Some((addr, r)));
+            }
+            Ok((_addr, Ok(Ok(None)))) => saw_none = true,
+            Ok((_addr, Ok(Err(e)))) => last_err = Some(e),
+            Ok((_addr, Err(_))) => {}
+            Err(_) => {}
+        }
+    }
+    if saw_none && last_err.is_none() {
+        Ok(None)
+    } else {
+        Err(last_err)
+    }
+}
+
+async fn knock_ports(
+    sender: &Sender,
+    ip: Ipv6Addr,
+    scope_id: u32,
+    limit: Duration,
+) -> io::Result<Option<(SocketAddrV6, sender::Receiver)>> {
+    let deadline = tokio::time::Instant::now() + limit;
+    let mut said = false;
+    let mut last_err: Option<io::Error> = None;
+    loop {
+        let rem = deadline
+            .saturating_duration_since(tokio::time::Instant::now())
+            .min(Duration::from_millis(2000));
+        match race_discover_ports(sender, ip, scope_id, rem).await {
+            Ok(found) => return Ok(found),
+            Err(err) => {
+                if let Some(e) = err {
+                    last_err = Some(e);
+                }
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(last_err.unwrap_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("the receiver didn't open its port within {limit:?}"),
+                )
+            }));
+        }
+        if !said {
+            if let Some(e) = &last_err {
+                eprintln!("waiting for the receiver to open its port ({e})");
+            }
+            said = true;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}"""
+    text = replace_once(text, old, new, "airdrop.rs:knock_ports")
+
+    old = """async fn discover_peers(
+    iface: &Interface,
+    sender: &Sender,
+    lease: &Lease,
+    deadline: tokio::time::Instant,
+    mut on_listed: impl FnMut(Listed) -> bool,
+) {
+    let mut tried = std::collections::HashSet::new();
+    let mut answered = std::collections::HashSet::new();
+    while tokio::time::Instant::now() < deadline {
+        for mac in lease.peers().await {
+            if answered.contains(&mac) {
+                continue;
+            }
+            if tried.insert(mac) {
+                eprintln!("trying AWDL peer {mac}");
+            }
+            for port in AIRDROP_PORTS {
+                let addr = SocketAddrV6::new(mac.link_local(), port, 0, iface.index);
+                // A peer that refuses fails at once; one that's silent mustn't
+                // hold up the others for long.
+                let wait = deadline
+                    .saturating_duration_since(tokio::time::Instant::now())
+                    .min(Duration::from_secs(3));
+                let Ok(Ok(Some(receiver))) = tokio::time::timeout(wait, sender.discover(addr)).await
+                else {
+                    continue;
+                };
+                answered.insert(mac);
+                let listed = Listed {
+                    instance: mac.to_string(),
+                    name: receiver.computer_name,
+                    addr,
+                    // UP-1b: no TXT to say, and Apple receivers take DVZip.
+                    flags: RECEIVER_FLAGS | SUPPORTS_DVZIP,
+                };
+                if on_listed(listed) {
+                    return;
+                }
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}"""
+    new = """async fn discover_peers(
+    iface: &Interface,
+    sender: &Sender,
+    lease: &Lease,
+    deadline: tokio::time::Instant,
+    mut on_listed: impl FnMut(Listed) -> bool,
+) {
+    let mut tried = std::collections::HashSet::<MacAddr>::new();
+    let mut answered = std::collections::HashSet::<MacAddr>::new();
+    let mut in_flight = std::collections::HashSet::<MacAddr>::new();
+    let mut next_retry = std::collections::HashMap::<MacAddr, tokio::time::Instant>::new();
+    let mut probes = tokio::task::JoinSet::<(MacAddr, Option<Listed>)>::new();
+    let mut poll = tokio::time::interval(Duration::from_millis(250));
+    let scope_id = iface.index;
+
+    loop {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            probes.abort_all();
+            return;
+        }
+        tokio::select! {
+            () = tokio::time::sleep_until(deadline) => {
+                probes.abort_all();
+                return;
+            }
+            _ = poll.tick() => {
+                let now = tokio::time::Instant::now();
+                let rem = deadline
+                    .saturating_duration_since(now)
+                    .min(Duration::from_millis(2000));
+                if rem.is_zero() {
+                    probes.abort_all();
+                    return;
+                }
+                for mac in lease.peers().await {
+                    if answered.contains(&mac) || in_flight.contains(&mac) {
+                        continue;
+                    }
+                    if next_retry.get(&mac).is_some_and(|&t| now < t) {
+                        continue;
+                    }
+                    if tried.insert(mac) {
+                        eprintln!("trying AWDL peer {mac}");
+                    }
+                    in_flight.insert(mac);
+                    let s = sender.clone();
+                    let ip = mac.link_local();
+                    probes.spawn(async move {
+                        match race_discover_ports(&s, ip, scope_id, rem).await {
+                            Ok(Some((addr, receiver))) => (
+                                mac,
+                                Some(Listed {
+                                    instance: mac.to_string(),
+                                    name: receiver.computer_name,
+                                    addr,
+                                    // UP-1b: no TXT to say, and Apple receivers take DVZip.
+                                    flags: RECEIVER_FLAGS | SUPPORTS_DVZIP,
+                                }),
+                            ),
+                            _ => (mac, None),
+                        }
+                    });
+                }
+            }
+            Some(joined) = probes.join_next(), if !probes.is_empty() => {
+                let Ok((mac, outcome)) = joined else {
+                    continue;
+                };
+                in_flight.remove(&mac);
+                if let Some(listed) = outcome {
+                    answered.insert(mac);
+                    if on_listed(listed) {
+                        probes.abort_all();
+                        return;
+                    }
+                } else {
+                    next_retry.insert(mac, tokio::time::Instant::now() + Duration::from_millis(350));
+                }
+            }
+        }
+    }
+}"""
+    text = replace_once(text, old, new, "airdrop.rs:discover_peers")
+
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
 def patch_standalone(path: Path) -> None:
     text = path.read_text(encoding="utf-8")
 
@@ -502,11 +815,67 @@ def patch_standalone(path: Path) -> None:
     new = """    /// Demand-hop from Ch 6 discovery to peer's 5 GHz 80 MHz channel during transfers.
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     pub hop_5ghz: bool,
+    /// Accept incoming 802.11 Block-Ack (ADDBA) requests (default false).
+    #[arg(long, default_value_t = false)]
+    pub accept_addba: bool,
     /// Stop automatically after this many seconds (0 = until Ctrl-C / SIGTERM).
     #[arg(long = "for", value_name = "SECONDS", default_value_t = 0)]
     pub duration: u64,
 }"""
     text = replace_once(text, old, new, "standalone.rs:hop_flag")
+
+    old = """fn write_peers_file(path: &PathBuf, peers: &[PeerInfo]) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension("tmp");
+    let mut body = String::new();
+    for p in peers {
+        body.push_str(&format!("{}\\n", p.mac));
+    }
+    if std::fs::write(&tmp, body).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+}"""
+    new = """fn write_peers_file(path: &PathBuf, peers: &[PeerInfo]) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut sorted: Vec<&PeerInfo> = peers.iter().collect();
+    sorted.sort_by_key(|p| (!p.has_sequence, std::cmp::Reverse(p.rssi.unwrap_or(-127)), p.mac));
+
+    let tmp = path.with_extension("tmp");
+    let mut body = String::new();
+    for p in &sorted {
+        if p.has_sequence {
+            body.push_str(&format!("{}\\n", p.mac));
+        }
+    }
+    if std::fs::write(&tmp, body).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+
+    let meta_path = path
+        .parent()
+        .map(|d| d.join("peers_meta.tsv"))
+        .unwrap_or_else(|| path.with_file_name("peers_meta.tsv"));
+    let meta_tmp = meta_path.with_extension("tmp");
+    let mut meta = String::new();
+    for p in &sorted {
+        let rssi_s = p.rssi.map(|r| r.to_string()).unwrap_or_default();
+        let clean_name = p.name.replace(['\\t', '\\r', '\\n'], " ");
+        let seq_flag = if p.has_sequence { 1 } else { 0 };
+        let (ch5, slots5) = p.preferred_5g_channel.unwrap_or((0, 0));
+        meta.push_str(&format!(
+            "{}\\t{}\\t{}\\t{}\\t{}\\t{}\\n",
+            p.mac, rssi_s, clean_name, seq_flag, ch5, slots5
+        ));
+    }
+    if std::fs::write(&meta_tmp, meta).is_ok() {
+        let _ = std::fs::rename(&meta_tmp, meta_path);
+    }
+}"""
+    text = replace_once(text, old, new, "standalone.rs:write_peers_file")
 
     old = """    cfg.qos_data = true;
     cfg.accept_psf_peers = true;
@@ -518,6 +887,7 @@ def patch_standalone(path: Path) -> None:
     new = """    cfg.qos_data = true;
     cfg.accept_psf_peers = true;
     cfg.two_stream_vht = true;
+    cfg.accept_addba = args.accept_addba;
 
     let on_hop: Option<owly_awdl::driver::HopCallback> =
         if args.hop_5ghz && channel.0 == 6 && std::path::Path::new("/sys/module/qca_cld3_peach_v2/parameters/awdl_chan_bw").exists() {
@@ -532,12 +902,20 @@ def patch_standalone(path: Path) -> None:
                 }
                 if freq >= 5000 && bw >= 80 {
                     let _ = std::fs::write(format!("{base}/awdl_phy"), "3\\n");
-                    let _ = std::fs::write(format!("{base}/awdl_mcs"), "8\\n");
+                    let _ = std::fs::write(format!("{base}/awdl_mcs"), "7\\n");
                     let _ = std::fs::write(format!("{base}/awdl_nss"), "2\\n");
+                    let _ = std::fs::write(format!("{base}/awdl_amsdu"), "2\\n");
+                    let _ = std::fs::write(format!("{base}/awdl_amsdu_bytes"), "11454\\n");
+                    let _ = std::fs::write(format!("{base}/awdl_amsdu_max"), "8\\n");
+                    let _ = std::fs::write(format!("{base}/awdl_collect_us"), "250\\n");
                 } else {
                     let _ = std::fs::write(format!("{base}/awdl_phy"), "2\\n");
                     let _ = std::fs::write(format!("{base}/awdl_mcs"), "7\\n");
-                    let _ = std::fs::write(format!("{base}/awdl_nss"), "2\\n");
+                    let _ = std::fs::write(format!("{base}/awdl_nss"), "1\\n");
+                    let _ = std::fs::write(format!("{base}/awdl_amsdu"), "2\\n");
+                    let _ = std::fs::write(format!("{base}/awdl_amsdu_bytes"), "7935\\n");
+                    let _ = std::fs::write(format!("{base}/awdl_amsdu_max"), "8\\n");
+                    let _ = std::fs::write(format!("{base}/awdl_collect_us"), "250\\n");
                 }
                 eprintln!("[HOP] kernel switched to ch {ch} ({freq} MHz, bw={bw} MHz)");
                 true
@@ -587,6 +965,7 @@ def patch_fake_radio(path: Path) -> None:
                 name: String::new(),
                 devclass: 0,
                 rssi: None,
+                has_sequence: true,
                 preferred_5g_channel: None,
             })"""
     text = replace_once(text, old, new, "fake.rs:PeerInfo")
@@ -606,6 +985,7 @@ def patch_injection_test(path: Path) -> None:
                 name: "iPhone".into(),
                 devclass: 2,
                 rssi: None,
+                has_sequence: true,
                 preferred_5g_channel: None,
             };"""
     text = replace_once(text, old, new, "tests/injection.rs:PeerInfo")
@@ -623,10 +1003,12 @@ def main() -> int:
     patch_node(root / "crates/owly-awdl/src/node.rs")
     patch_driver(root / "crates/owly-awdl/src/driver.rs")
     patch_native(root / "crates/owly-radio/src/native.rs")
+    patch_sender(root / "crates/owly-airdrop/src/driver/sender.rs")
+    patch_airdrop_cli(root / "crates/owly-cli/src/airdrop.rs")
     patch_standalone(root / "crates/owly-cli/src/standalone.rs")
     patch_fake_radio(root / "crates/owly-radio/src/fake.rs")
     patch_injection_test(root / "crates/owly-radio/tests/injection.rs")
-    print("Phase 2 owly patches applied cleanly.")
+    print("Phase 2.5 owly patches applied cleanly.")
     return 0
 
 
