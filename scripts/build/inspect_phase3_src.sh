@@ -216,5 +216,91 @@ OUT_COEX="$OUT_DIR/dp_mon_coex_audit.txt"
     "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/dp_htt.c" 2>/dev/null | head -n 140 || true
 } > "$OUT_COEX"
 
-ls -lh "$OUT" "$OUT_COEX"
-wc -l "$OUT" "$OUT_COEX"
+OUT_V6="$OUT_DIR/phase3_v6_audit.txt"
+{
+  echo "================================================================="
+  echo "1. enum cdp_vdev_param_type (identify exact param IDs 31 & 32)"
+  echo "================================================================="
+  grep -rn -n -A 120 "enum cdp_vdev_param_type" "$WORK_DIR/qca-wifi-host-cmn/dp/inc/" || true
+  echo "--- grep CDP_TX_ENCAP_TYPE / CDP_ENABLE_CIPHER across dp/inc & dp/wifi3.0/be ---"
+  grep -rn -C 3 -E "CDP_TX_ENCAP_TYPE|CDP_ENABLE_CIPHER|CDP_RX_DECAP_TYPE" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/inc/" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/be/" || true
+
+  echo ""
+  echo "================================================================="
+  echo "2. dp/wifi3.0/be/dp_be.c: full dp_txrx_set_vdev_param_be()"
+  echo "================================================================="
+  grep -n -A 120 "dp_txrx_set_vdev_param_be(" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/be/dp_be.c" || \
+    sed -n '3320,3420p' "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/be/dp_be.c" || true
+
+  echo ""
+  echo "================================================================="
+  echo "3. dp/wifi3.0/dp_tx.c: full dp_tx_send_exception() body"
+  echo "================================================================="
+  sed -n '4155,4360p' "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/dp_tx.c" || true
+  echo "--- dp_tx_send_msdu_single() calls to dp_tx_prepare_raw ---"
+  grep -n -C 15 "dp_tx_prepare_raw(" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/dp_tx.c" || true
+
+  echo ""
+  echo "================================================================="
+  echo "4. dp/wifi3.0/be/dp_be_tx.c: dp_get_peer_from_tx_exc_meta & bank config"
+  echo "================================================================="
+  grep -n -A 60 "dp_get_peer_from_tx_exc_meta(" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/be/dp_be_tx.c" || true
+  echo "--- dp_tx_get_vdev_bank_config & dp_tx_update_bank_profile ---"
+  grep -n -A 90 "dp_tx_get_vdev_bank_config(" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/be/dp_be_tx.c" || true
+  grep -n -A 90 "dp_tx_update_bank_profile(" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/be/dp_be_tx.c" || true
+  echo "--- grep tx_exc_metadata in dp_be_tx.c ---"
+  grep -n -C 8 "tx_exc_metadata" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/be/dp_be_tx.c" || true
+
+  echo ""
+  echo "================================================================="
+  echo "5. cdp_txrx_peer_ops.h & cdp_txrx_ctrl.h: peer_id lookup helpers"
+  echo "================================================================="
+  grep -rn -n -C 4 -E "get_peer_id|find_peer_exist|peer_get_peer_mac|dp_peer_find_hash_find|peer_id_from" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/inc/cdp_txrx_peer_ops.h" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/inc/cdp_txrx_ctrl.h" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/inc/cdp_txrx_misc.h" || true
+  echo "--- cdp_peer_find / dp_find_peer_id implementations ---"
+  grep -rn -n -A 25 -E "^(static )?.*dp_get_peer_id|^QDF_STATUS dp_peer_find|cdp_find_peer_exist_on_vdev\(" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/dp_peer.c" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/inc/cdp_txrx_peer_ops.h" | head -n 140 || true
+
+  echo ""
+  echo "================================================================="
+  echo "6. HW RX Block-Ack setup (addba_requestprocess / set_addba_response / ba_win_size)"
+  echo "================================================================="
+  grep -rn -n -E "^(QDF_STATUS|void|int|static).*dp_addba_requestprocess_wifi3|^.*dp_set_addba_response|^.*dp_rx_tid_update_ba_win_size|^.*dp_addba_responsesetup_wifi3" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/" || true
+  for fn in dp_addba_requestprocess_wifi3 dp_set_addba_response dp_rx_tid_update_ba_win_size dp_addba_responsesetup_wifi3 dp_rx_tid_setup_wifi3; do
+    echo "--- $fn ---"
+    grep -rn -A 70 "${fn}(" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/" | head -n 90 || true
+  done
+
+  echo ""
+  echo "================================================================="
+  echo "7. wma_dev_if.c: wma_send_peer_assoc & NDI vdev_start_rsp/restart"
+  echo "================================================================="
+  grep -rn -n -E "^(static )?(QDF_STATUS|int) wma_send_peer_assoc\(" "$WORK_DIR/qcacld-3.0/core/wma/" || true
+  grep -rn -A 140 "^QDF_STATUS wma_send_peer_assoc(\|^static QDF_STATUS wma_send_peer_assoc(\|^int wma_send_peer_assoc(" \
+    "$WORK_DIR/qcacld-3.0/core/wma/src/" | head -n 160 || true
+  echo "--- wma_vdev_start_rsp / wma_vdev_restart for NDI ---"
+  grep -n -C 12 -E "wma_vdev_start_rsp|wma_vdev_restart|WMI_VDEV_TYPE_NDI" \
+    "$WORK_DIR/qcacld-3.0/core/wma/src/wma_dev_if.c" | grep -E -C 5 "NDI|restart|start_rsp" | head -n 140 || true
+  echo "--- wma_set_peer_assoc_params / vht / bw / 80MHz ---"
+  grep -rn -n -E "wma_send_peer_assoc|wma_populate_peer_assoc|peer_flags.*VHT|chwidth.*80|PHY_MODE_11AC_VHT80" \
+    "$WORK_DIR/qcacld-3.0/core/wma/src/" | head -n 100 || true
+
+  echo ""
+  echo "================================================================="
+  echo "8. wlan_hdd_nan_datapath.c: full hdd_ndp_new_peer_handler()"
+  echo "================================================================="
+  sed -n '1175,1260p' "$WORK_DIR/qcacld-3.0/core/hdd/src/wlan_hdd_nan_datapath.c" || true
+  echo "--- grep rx_cb / register_rx / addba / NDI in wlan_hdd_nan_datapath.c ---"
+  grep -n -C 5 -E "rx_cb|register_txrx|register_rx|osif_rx|hdd_register_wext|hdd_vdev_create|dp_peer|set_peer" \
+    "$WORK_DIR/qcacld-3.0/core/hdd/src/wlan_hdd_nan_datapath.c" || true
+  echo "--- grep NDI RX path in wlan_hdd_tx_rx.c ---"
+  grep -n -C 8 -E "QDF_NDI_MODE|NDI" "$WORK_DIR/qcacld-3.0/core/hdd/src/wlan_hdd_tx_rx.c" || true
+} > "$OUT_V6"
+
+ls -lh "$OUT" "$OUT_COEX" "$OUT_V6"
+wc -l "$OUT" "$OUT_COEX" "$OUT_V6"
