@@ -90,6 +90,33 @@ OUT="$OUT_DIR/upstream_phase3_audit.txt"
   echo "================================================================="
   grep -n -C 8 "WMI_PEER_TYPE_NAN_DATA" "$WORK_DIR/fw-api/fw/wmi_unified.h" || true
   grep -n -C 12 "enum htt_cmn_pkt_type" "$WORK_DIR/qca-wifi-host-cmn/" -r | head -n 45 || true
+
+  echo ""
+  echo "================================================================="
+  echo "7. Exact headers, CDP encap params, cdp_tx_send_exc & wmi_vdev_param"
+  echo "================================================================="
+  echo "--- 7a. wma_data.c includes (first 90 lines) ---"
+  head -n 90 "$WORK_DIR/qcacld-3.0/core/wma/src/wma_data.c" || true
+  echo "--- 7b. tx_encap_type in dp/inc, dp_be.c, dp_main.c ---"
+  grep -rn -C 6 "tx_encap_type" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/inc/" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/be/dp_be.c" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/dp_main.c" | head -n 140 || true
+  echo "--- 7c. tx_send_exc / cdp_tx_send wrappers ---"
+  grep -rn -C 12 -E "tx_send_exc|cdp_tx_send\(" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/inc/" \
+    "$WORK_DIR/qcacld-3.0/core/wma/" \
+    "$WORK_DIR/qcacld-3.0/core/hdd/" | head -n 120 || true
+  echo "--- 7d. vdev_param_tx_encap / vdev_param_rx_decap ---"
+  grep -rn -C 4 -i -E "vdev_param_tx_encap|vdev_param_rx_decap" \
+    "$WORK_DIR/qca-wifi-host-cmn/wmi/" \
+    "$WORK_DIR/qcacld-3.0/core/wma/" | head -n 80 || true
+  echo "--- 7e. CDP_TX_ENCAP / CDP_RX_DECAP / cdp_set_vdev_param ---"
+  grep -rn -C 5 -E "CDP_TX_ENCAP|CDP_RX_DECAP|CDP_UPDATE_TDLS_FLAGS" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/inc/" | head -n 60 || true
+  echo "--- 7f. wma_create_peer / wma_remove_peer prototypes in wma/inc ---"
+  grep -rn -C 5 -E "wma_create_peer\(|wma_remove_peer\(" \
+    "$WORK_DIR/qcacld-3.0/core/wma/inc/" | head -n 40 || true
 } > "$OUT"
 
 ls -lh "$OUT"
