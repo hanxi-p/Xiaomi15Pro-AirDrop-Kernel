@@ -1,0 +1,63 @@
+name: Build Haotian AWDL Kernel Module (Phase 1 Turbo)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_baseline:
+        description: "Also build unpatched baseline .ko"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  build-ko:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Free runner disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL || true
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            python3 git curl bc flex bison libelf-dev libssl-dev zstd make rsync ca-certificates
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache AOSP clang-r510928 and build-tools
+        uses: actions/cache@v4
+        with:
+          path: ~/work/toolchains
+          key: aosp-clang-r510928-v1
+
+      - name: Build & ABI-verify qca_cld3_peach_v2-awdl.ko
+        env:
+          WORK_DIR: ${{ runner.temp }}/haotian-work
+          OUT_DIR: ${{ github.workspace }}/out
+          BUILD_BASELINE: ${{ inputs.build_baseline && '1' || '0' }}
+          BUILD_AWDL: "1"
+        run: |
+          sed -i 's/\r$//' scripts/build/build_haotian_ko.sh
+          mkdir -p "$WORK_DIR"
+          if [[ -d "$HOME/work/toolchains" ]]; then
+            ln -sfn "$HOME/work/toolchains" "$WORK_DIR/toolchains"
+          else
+            mkdir -p "$HOME/work/toolchains"
+            ln -sfn "$HOME/work/toolchains" "$WORK_DIR/toolchains"
+          fi
+          bash scripts/build/build_haotian_ko.sh
+
+      - name: Upload build artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: haotian-awdl-ko-phase1
+          path: out/
+          if-no-files-found: warn
+          retention-days: 14
