@@ -3,6 +3,11 @@ name: Build Haotian AWDL Kernel (Phase 1.5) & owly (Phase 2)
 on:
   workflow_dispatch:
     inputs:
+      build_ko:
+        description: "Build kernel module (.ko)"
+        required: false
+        default: true
+        type: boolean
       build_baseline:
         description: "Also build unpatched baseline .ko"
         required: false
@@ -11,6 +16,7 @@ on:
 
 jobs:
   build-ko:
+    if: ${{ inputs.build_ko }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
 

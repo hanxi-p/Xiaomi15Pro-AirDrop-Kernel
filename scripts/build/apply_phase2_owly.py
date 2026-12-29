@@ -261,7 +261,7 @@ where
     F: FnOnce() -> io::Result<(A, N)> + Send + 'static,
 {"""
     new = """/// Optional runtime channel-hop callback: `(target_channel, bandwidth_mhz) -> ok`.
-pub type HopCallback = Box<dyn FnMut(u8, u16) -> bool + Send + 'static>;
+pub type HopCallback = alloc::boxed::Box<dyn FnMut(u8, u16) -> bool + Send + 'static>;
 
 pub fn spawn<A, N, F>(
     cfg: Config,
