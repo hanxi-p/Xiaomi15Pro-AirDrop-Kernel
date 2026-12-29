@@ -102,7 +102,9 @@ dp_update_num_mac_rings(struct dp_soc *soc, int *mon_mac_rings)
 \t\tdp_update_num_mac_rings_for_dbs(soc, mon_mac_rings);
 \t}
 }"""
-    new_rings = """static void
+    new_rings = """extern bool hdd_awdl_mon_coexist_owned(void);
+
+static void
 dp_update_num_mac_rings(struct dp_soc *soc, int *mon_mac_rings)
 {
 \tif (hdd_awdl_mon_coexist_owned()) {
