@@ -42,6 +42,11 @@ def patch_hdd_awdl(path: Path) -> None:
 def patch_wma_bridge(path: Path) -> None:
     text = path.read_text(encoding="utf-8")
 
+    # 0. Include cdp_txrx_ctrl.h for cdp_txrx_set_vdev_param()
+    old = "#include <linux/netdevice.h>\n"
+    new = old + "#include <cdp_txrx_ctrl.h>\n"
+    text = replace_once(text, old, new, "wma_awdl_bridge.h:include_cdp_ctrl")
+
     # 1. Add Phase 3 peer table, mutex, params, and counters after awdl_tx_fast_ack
     old = "static atomic64_t awdl_tx_fast_ack = ATOMIC64_INIT(0);\n"
     new = old + """
