@@ -165,3 +165,29 @@ NEVER flash `/vendor`, `/vendor_dlkm`, or `/boot`. Validate exclusively via RAM 
 3. **Step 3c (Real iPhone AirDrop benchmark)**:
    - Transfer a 500 MB video file between `haotian` and iPhone over Ch 44/149 80 MHz VHT 2SS.
    - Compare throughput vs Phase 2 (`WMI_MGMT_TX`) baseline and confirm `tx_drop=0`, zero kernel warnings/oops, and clean `rmmod` / stock `.ko` restore.
+
+---
+
+## 5. Implementation Status & Live Hardware Verification (2026-12-29)
+
+Implemented in [`scripts/build/apply_phase3_ndi.py`](../scripts/build/apply_phase3_ndi.py) using the exact CLO APIs verified via [`scripts/build/inspect_phase3_src.sh`](../scripts/build/inspect_phase3_src.sh) (run `#52445415135`):
+- **Upstream APIs used (100% matched to `WLAN.LA.1.0.r1-07500-pakala.0` / `f0811a28`)**:
+  - `wma_create_peer(wma, mac, NULL, WMI_PEER_TYPE_NAN_DATA, id, NULL, false)` + `cdp_peer_state_update(soc, mac, OL_TXRX_PEER_STATE_CONN)` (exact `wma_nan_datapath.c:72,94` pattern).
+  - `wma_remove_peer(wma, mac, id, false)` with `peer_count > 0` and `cdp_find_peer_exist_on_vdev()` guards.
+  - `wma_vdev_set_param(..., wmi_vdev_param_tx_encap_type, encap)` + `cdp_txrx_set_vdev_param(soc, id, CDP_TX_ENCAP_TYPE, val)` + `CDP_ENABLE_CIPHER` (triggers `dp_tx_update_bank_profile()` on Wi-Fi 7 BE `peach_v2`, `dp_be.c:3361`). `rx_decap_type` is intentionally left untouched so AWDL RX stays on `awdlmon0`.
+  - Unicast QoS Data fast path via `cdp_tx_send_exc(dp_soc, id, dp_nbuf, &tx_exc)` (`cdp_txrx_cmn.h:2906`, `#include <cdp_txrx_ctrl.h>`), with transparent fallback to `WMI_MGMT_TX` on any non-NULL return.
+  - Strict deadlock-free lock order: `awdl_bridge_lifecycle -> awdl_peer_mutex -> awdl_bridge_lock`.
+  - Safe defaults: `awdl_dp_tx=0`, `awdl_ndi_raw_encap=0`, full automatic cleanup inside `wma_awdl_bridge_stop()`.
+
+- **Build & ABI Verification (CI run `#52446753915`, commit `0c8faa7`)**:
+  - `qca_cld3_peach_v2-awdl.ko`: `19,737,208` B, SHA256 `23f2bdabb7a4675b997c97c9eb8484fbffa38dbb68a550be6e65231d15ec6da3`.
+  - `awdl_abi_report.json`: **13/13 checks `PASS`**, exact `haotian` vermagic (`6.6.118-android15-8-gf72a02f47f4b-abogki551678766-4k`), 0 CRC mismatches, 0 CFI violations, 0 unknown symbols.
+
+- **Live RAM-Only Verification on Xiaomi 15 Pro (`dfc063ef`)**:
+  - **Stage 3.0 (default OFF)**: **PASS** — `dp_tx=N`, `raw_encap=0`, `peers=[]`, `wlan0=YES`, `tx_acc=tx_sub=tx_cmp=150`, `tx_drop=0`, `rx_flt=1/1(1)`, zero kernel warnings/oops.
+  - **Stage 3a (NDI peer lifecycle)**: **PASS** — `awdl_peer_add` / duplicate idempotency / `awdl_peer_del` / 5× add-del cycle / automatic removal on `airdropctl stop` (`AWDLPEER: removed 42:f8:65:11:67:bc from ndi_vdev=2` before `AWDL: disabled`), zero FW asserts or `QDF_BUG`.
+  - **Stage 3b (`awdl_ndi_raw_encap=1` + `awdl_dp_tx=1`)**:
+    - `AWDLENCAP: vdev=2 tx_encap=RAW (0)` and restore `AWDLENCAP: vdev=2 tx_encap=ETHERNET (2)` both succeeded cleanly with zero FW assert or crash.
+    - During the idle desk probe (`42:f8:65:11:67:bc`, `4e:0b:59:a5:26:c8` both advertising `5g=None` without an active AirDrop transfer session), `owly` did not drain unicast QoS Data frames (`ucast` remained `0->0` / `2->2` during `ping6` & `browse`), so `cdp_tx_send_exc()` live air transmission (`dp_ok > 0`) awaits an active iPhone AirDrop transfer test (`Step 3c`).
+  - **Final safe state**: `awdl_dp_tx=0`, `awdl_ndi_raw_encap=0`, `restore-stock -> load -> start ask` round-trip **PASS** (`tx_drop=0`, zero kernel warnings/oops).
+
