@@ -8,8 +8,18 @@ on:
         required: false
         default: true
         type: boolean
+      build_owly:
+        description: "Build static ARM64 owly binary"
+        required: false
+        default: true
+        type: boolean
       build_baseline:
         description: "Also build unpatched baseline .ko"
+        required: false
+        default: false
+        type: boolean
+      inspect_phase3:
+        description: "Run lightweight read-only Phase 3 upstream source audit"
         required: false
         default: false
         type: boolean
@@ -64,6 +74,7 @@ jobs:
           retention-days: 14
 
   build-owly:
+    if: ${{ inputs.build_owly }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -111,5 +122,31 @@ jobs:
         with:
           name: haotian-owly-phase2
           path: out-owly/
+          if-no-files-found: warn
+          retention-days: 14
+
+  inspect-phase3:
+    if: ${{ inputs.inspect_phase3 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Audit upstream CLO Phase 3 NDI & BE DP TX sources
+        env:
+          WORK_DIR: ${{ runner.temp }}/phase3-audit
+          OUT_DIR: ${{ github.workspace }}/out-phase3-audit
+        run: |
+          sed -i 's/\r$//' scripts/build/inspect_phase3_src.sh
+          bash scripts/build/inspect_phase3_src.sh
+
+      - name: Upload Phase 3 source audit artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: haotian-phase3-audit
+          path: out-phase3-audit/
           if-no-files-found: warn
           retention-days: 14
