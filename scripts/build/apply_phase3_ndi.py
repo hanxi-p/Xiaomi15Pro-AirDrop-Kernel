@@ -68,12 +68,15 @@ struct awdl_ndi_peer {
 static DEFINE_MUTEX(awdl_peer_mutex);
 static struct awdl_ndi_peer awdl_peers[AWDL_MAX_PEERS];
 static unsigned int awdl_dp_tx;
+static unsigned int awdl_peer_assoc;
 static bool awdl_ndi_raw_encap_active;
 static atomic64_t awdl_tx_dp_ok = ATOMIC64_INIT(0);
 static atomic64_t awdl_tx_dp_fail = ATOMIC64_INIT(0);
 
 module_param(awdl_dp_tx, uint, 0644);
 MODULE_PARM_DESC(awdl_dp_tx, "Route unicast QoS Data to NDI peers (0=off, 1=cdp_tx_send_exc q0, 2=direct cdp_tx_send q0)");
+module_param(awdl_peer_assoc, uint, 0644);
+MODULE_PARM_DESC(awdl_peer_assoc, "Send WMI peer_assoc with HT/VHT 80MHz caps on awdl_peer_add (0/1, default 0)");
 
 static struct awdl_ndi_peer *awdl_peer_find_locked(uint8_t vdev_id,
 \t\t\t\t\t\t   const uint8_t *mac)
@@ -216,6 +219,66 @@ static int wma_awdl_peer_add_mac(const uint8_t *mac)
 
 \tcdp_peer_state_update(soc, (uint8_t *)mac, OL_TXRX_PEER_STATE_CONN);
 
+\tif (READ_ONCE(awdl_peer_assoc)) {
+\t\tstatic const uint8_t lla_rates[8] = {
+\t\t\t0x0c, 0x12, 0x18, 0x24, 0x30, 0x48, 0x60, 0x6c
+\t\t};
+\t\tstatic const uint8_t llb_rates[4] = {
+\t\t\t0x02, 0x04, 0x0b, 0x16
+\t\t};
+\t\ttpAddStaParams sta = kzalloc(sizeof(*sta), GFP_KERNEL);
+
+\t\tif (sta) {
+\t\t\tuint16_t freq, bw;
+\t\t\ttSirNwType nw_type;
+\t\t\tQDF_STATUS ast;
+
+\t\t\tspin_lock_irqsave(&awdl_bridge_lock, flags);
+\t\t\tfreq = awdl_bridge_freq;
+\t\t\tspin_unlock_irqrestore(&awdl_bridge_lock, flags);
+\t\t\tbw = READ_ONCE(awdl_bridge_bw_mhz);
+
+\t\t\tsta->smesessionId = id;
+\t\t\tmemcpy(sta->staMac, mac, ETH_ALEN);
+\t\t\tmemcpy(sta->bssId, mac, ETH_ALEN);
+\t\t\tsta->staType = STA_ENTRY_PEER;
+\t\t\tsta->assocId = 1;
+\t\t\tsta->listenInterval = 10;
+\t\t\tsta->wmmEnabled = 1;
+\t\t\tsta->htCapable = 1;
+\t\t\tsta->fShortGI20Mhz = 1;
+\t\t\tsta->fShortGI40Mhz = (bw >= 40);
+\t\t\tsta->htLdpcCapable = 1;
+\t\t\tsta->stbc_capable = 1;
+\t\t\tsta->mimoPS = eSIR_HT_MIMO_PS_NO_LIMIT;
+\t\t\tsta->supportedRates.supportedMCSSet[0] = 0xff;
+\t\t\tsta->supportedRates.supportedMCSSet[1] = 0xff;
+\t\t\tmemcpy(sta->supportedRates.llaRates, lla_rates,
+\t\t\t       sizeof(lla_rates));
+\t\t\tif (freq >= 5000) {
+\t\t\t\tsta->vhtCapable = 1;
+\t\t\t\tsta->vhtLdpcCapable = 1;
+\t\t\t\tif (bw >= 80)
+\t\t\t\t\tsta->ch_width = CH_WIDTH_80MHZ;
+\t\t\t\telse if (bw >= 40)
+\t\t\t\t\tsta->ch_width = CH_WIDTH_40MHZ;
+\t\t\t\telse
+\t\t\t\t\tsta->ch_width = CH_WIDTH_20MHZ;
+\t\t\t\tnw_type = eSIR_11A_NW_TYPE;
+\t\t\t} else {
+\t\t\t\tmemcpy(sta->supportedRates.llbRates, llb_rates,
+\t\t\t\t       sizeof(llb_rates));
+\t\t\t\tsta->ch_width = (bw >= 40) ?
+\t\t\t\t\tCH_WIDTH_40MHZ : CH_WIDTH_20MHZ;
+\t\t\t\tnw_type = eSIR_11G_NW_TYPE;
+\t\t\t}
+\t\t\tast = wma_send_peer_assoc(wma, nw_type, sta);
+\t\t\tpr_info("AWDLPEER: peer_assoc %pM freq=%u bw=%u status=%d\\n",
+\t\t\t\tmac, freq, bw, ast);
+\t\t\tkfree(sta);
+\t\t}
+\t}
+
 \tspin_lock_irqsave(&awdl_bridge_lock, flags);
 \tawdl_peers[slot].valid = true;
 \tawdl_peers[slot].vdev_id = id;
@@ -335,6 +398,52 @@ static const struct kernel_param_ops awdl_peer_del_ops = {
 };
 module_param_cb(awdl_peer_del, &awdl_peer_del_ops, NULL, 0200);
 MODULE_PARM_DESC(awdl_peer_del, "Remove NDI firmware peer (AA:BB:CC:DD:EE:FF or 'all')");
+
+static int awdl_peer_addba_set(const char *val, const struct kernel_param *kp)
+{
+\ttp_wma_handle wma = cds_get_context(QDF_MODULE_ID_WMA);
+\tvoid *soc = cds_get_context(QDF_MODULE_ID_SOC);
+\tuint8_t mac[ETH_ALEN];
+\tchar tmp[64], mac_str[32];
+\tunsigned int tid = 0, win_size = 64;
+\tunsigned long flags;
+\tuint8_t id;
+\tint n, rc;
+
+\t(void)kp;
+\tstrscpy(tmp, val, sizeof(tmp));
+\tn = sscanf(strim(tmp), "%31s %u %u", mac_str, &tid, &win_size);
+\tif (n < 1 || !mac_pton(mac_str, mac) || !is_valid_ether_addr(mac))
+\t\treturn -EINVAL;
+\tif (tid > 7)
+\t\treturn -EINVAL;
+\tif (win_size < 1 || win_size > 256)
+\t\treturn -EINVAL;
+
+\tmutex_lock(&awdl_peer_mutex);
+\tspin_lock_irqsave(&awdl_bridge_lock, flags);
+\tid = awdl_bridge_id;
+\tspin_unlock_irqrestore(&awdl_bridge_lock, flags);
+
+\tif (!wma || !soc || id >= wma->max_bssid ||
+\t    wma->interfaces[id].type != WMI_VDEV_TYPE_NDI ||
+\t    !cdp_find_peer_exist_on_vdev(soc, id, mac)) {
+\t\tmutex_unlock(&awdl_peer_mutex);
+\t\treturn -ENOENT;
+\t}
+
+\trc = cdp_addba_requestprocess(soc, mac, id, 1, (uint16_t)tid,
+\t\t\t\t      0, (uint16_t)win_size, 0);
+\tpr_info("AWDLPEER: addba %pM vdev=%u tid=%u win=%u rc=%d\\n",
+\t\tmac, id, tid, win_size, rc);
+\tmutex_unlock(&awdl_peer_mutex);
+\treturn rc;
+}
+static const struct kernel_param_ops awdl_peer_addba_ops = {
+\t.set = awdl_peer_addba_set,
+};
+module_param_cb(awdl_peer_addba, &awdl_peer_addba_ops, NULL, 0200);
+MODULE_PARM_DESC(awdl_peer_addba, "Trigger HW RX Block-Ack setup on NDI peer: '<MAC> <tid> <win_size>'");
 
 static int awdl_peers_get(char *buf, const struct kernel_param *kp)
 {

@@ -188,6 +188,88 @@ def patch_dp_tx(path: Path) -> None:
 \t/* Setup Tx descriptor for an MSDU, and MSDU extension descriptor */
 \ttx_desc = dp_tx_prepare_desc_single(vdev, nbuf, tx_q->desc_pool_id,"""
     text = replace_once(text, old_call, new_call, "dp_tx.c:ndi_pool0_redirect")
+
+    old_exc_q = """\tdp_tx_override_flow_pool_id(soc, vdev, &msdu_info);
+
+\tdp_tx_update_proto_stats(vdev, nbuf, msdu_info.tx_queue.desc_pool_id,
+\t\t\t\t TX_EXCEPTION);"""
+    new_exc_q = """\tdp_tx_override_flow_pool_id(soc, vdev, &msdu_info);
+\tif (qdf_unlikely(vdev->opmode == wlan_op_mode_ndi)) {
+\t\tmsdu_info.tx_queue.desc_pool_id = 0;
+\t\tmsdu_info.tx_queue.ring_id = 0;
+\t}
+
+\tdp_tx_update_proto_stats(vdev, nbuf, msdu_info.tx_queue.desc_pool_id,
+\t\t\t\t TX_EXCEPTION);"""
+    text = replace_once(text, old_exc_q, new_exc_q, "dp_tx.c:ndi_pool0_exc")
+
+    old_std_q = """\tdp_tx_override_flow_pool_id(soc, vdev, &msdu_info);
+
+\tdp_tx_update_proto_stats(vdev, nbuf, msdu_info.tx_queue.desc_pool_id,
+\t\t\t\t TX_RECV_FROM_STACK);"""
+    new_std_q = """\tdp_tx_override_flow_pool_id(soc, vdev, &msdu_info);
+\tif (qdf_unlikely(vdev->opmode == wlan_op_mode_ndi)) {
+\t\tmsdu_info.tx_queue.desc_pool_id = 0;
+\t\tmsdu_info.tx_queue.ring_id = 0;
+\t}
+
+\tdp_tx_update_proto_stats(vdev, nbuf, msdu_info.tx_queue.desc_pool_id,
+\t\t\t\t TX_RECV_FROM_STACK);"""
+    text = replace_once(text, old_std_q, new_std_q, "dp_tx.c:ndi_pool0_std")
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def patch_dp_be_tx(path: Path) -> None:
+    text = path.read_text(encoding="utf-8")
+
+    old_inc = '#include "dp_internal.h"\n'
+    new_inc = old_inc + '#include "dp_peer.h"\n'
+    text = replace_once(text, old_inc, new_inc, "dp_be_tx.c:include_dp_peer")
+
+    old_enq = """\t\tdp_get_peer_from_tx_exc_meta(soc, (void *)cached_desc,
+\t\t\t\t\t     tx_exc_metadata,
+\t\t\t\t\t     &ast_idx, &ast_hash);
+\t}
+
+\thal_tx_desc_cached = (void *)cached_desc;"""
+    new_enq = """\t\tdp_get_peer_from_tx_exc_meta(soc, (void *)cached_desc,
+\t\t\t\t\t     tx_exc_metadata,
+\t\t\t\t\t     &ast_idx, &ast_hash);
+\t}
+
+\t/* Phase 3 v6: resolve remote NDI peer AST entry for unicast RAW 802.11
+\t * TX so BE TCL targets the iPhone peer instead of NDI self-peer.
+\t */
+\tif (qdf_unlikely(vdev->opmode == wlan_op_mode_ndi &&
+\t\t\t tx_desc->tx_encap_type == htt_cmn_pkt_type_raw &&
+\t\t\t tx_desc->nbuf &&
+\t\t\t qdf_nbuf_len(tx_desc->nbuf) >= 24)) {
+\t\tuint8_t *ra = (uint8_t *)qdf_nbuf_data(tx_desc->nbuf) + 4;
+
+\t\tif (!(ra[0] & 1u)) {
+\t\t\tstruct dp_peer *awdl_peer;
+
+\t\t\tawdl_peer = dp_peer_find_hash_find(soc, ra, 0,
+\t\t\t\t\t\t\t   vdev->vdev_id,
+\t\t\t\t\t\t\t   DP_MOD_ID_TX);
+\t\t\tif (awdl_peer && !awdl_peer->bss_peer) {
+\t\t\t\tast_idx = awdl_peer->ast_idx;
+\t\t\t\tast_hash = awdl_peer->ast_hash;
+\t\t\t\thal_tx_desc_set_index_lookup_override(
+\t\t\t\t\tsoc->hal_soc,
+\t\t\t\t\t(void *)cached_desc, 0x1);
+\t\t\t\tpr_info_once("AWDLDP: be_tx ndi peer=%pM ast_idx=%u ast_hash=0x%x bank=%u to_fw=%u\\n",
+\t\t\t\t\t     ra, ast_idx, ast_hash,
+\t\t\t\t\t     vdev->bank_id,
+\t\t\t\t\t     !!(tx_desc->flags & DP_TX_DESC_FLAG_TO_FW));
+\t\t\t}
+\t\t\tif (awdl_peer)
+\t\t\t\tdp_peer_unref_delete(awdl_peer, DP_MOD_ID_TX);
+\t\t}
+\t}
+
+\thal_tx_desc_cached = (void *)cached_desc;"""
+    text = replace_once(text, old_enq, new_enq, "dp_be_tx.c:ndi_peer_ast")
     path.write_text(text, encoding="utf-8", newline="\n")
 
 
@@ -200,7 +282,8 @@ def main() -> int:
     patch_dp_htt(cmn / "dp/wifi3.0/dp_htt.c")
     patch_dp_mon_filter(cmn / "dp/wifi3.0/monitor/dp_mon_filter.c")
     patch_dp_tx(cmn / "dp/wifi3.0/dp_tx.c")
-    print("Coex v3 + DP TX diagnostics applied cleanly.")
+    patch_dp_be_tx(cmn / "dp/wifi3.0/be/dp_be_tx.c")
+    print("Coex v3 + DP TX diagnostics + BE NDI AST lookup applied cleanly.")
     return 0
 
 
