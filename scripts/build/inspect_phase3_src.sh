@@ -183,6 +183,37 @@ OUT_COEX="$OUT_DIR/dp_mon_coex_audit.txt"
   echo "--- dp_mon_filter_1.0.c setup_rx_mon_mode & update ---"
   grep -n -A 55 -E "dp_mon_filter_setup_rx_mon_mode_1_0\(|dp_mon_filter_update_1_0\(|dp_mon_filter_set_rx_mon_mode" \
     "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/monitor/1.0/dp_mon_filter_1.0.c" || true
+
+  echo ""
+  echo "================================================================="
+  echo "9. Exact dp_tx_prepare_desc_single + dp_tx_send_exc + dp_be_tx + RXDMA_BUF coex"
+  echo "================================================================="
+  echo "--- dp_tx.c: dp_tx_prepare_desc_single (lines 1270-1520) ---"
+  sed -n '1270,1520p' "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/dp_tx.c" || true
+  echo "--- dp_tx.c: dp_tx_limit_check & dp_tx_desc_alloc ---"
+  grep -n -A 35 -E "^(static )?.*dp_tx_limit_check\(|^(static )?.*dp_tx_desc_alloc\(" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/dp_tx.c" || true
+  echo "--- dp_tx.c: dp_tx_send_exc full body ---"
+  grep -n -A 120 "^qdf_nbuf_t dp_tx_send_exc(" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/dp_tx.c" || \
+    grep -n -A 120 "dp_tx_send_exc(" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/dp_tx.c" | head -n 140 || true
+  echo "--- dp_be_tx.c: dp_tx_hw_enqueue_be & raw handling ---"
+  grep -n -A 80 "dp_tx_hw_enqueue_be(" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/be/dp_be_tx.c" 2>/dev/null | head -n 100 || true
+  grep -n -C 8 -E "htt_cmn_pkt_type_raw|raw|RAW|encap" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/be/dp_be_tx.c" 2>/dev/null | head -n 80 || true
+  echo "--- dp_htt.c: dp_htt_rxdma_ring_wmask_cfg & dp_htt_rx_ring_rxdma_cfg ---"
+  grep -n -A 90 -E "dp_htt_rxdma_ring_wmask_cfg\(|dp_htt_rx_ring_rxdma_cfg\(|dp_rxdma_ring_sel_cfg\(" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/dp_htt.c" || true
+  echo "--- dp_mon_filter.c: dp_mon_filter_setup_rx_mon_mode ---"
+  grep -n -A 90 "dp_mon_filter_setup_rx_mon_mode(" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/monitor/dp_mon_filter.c" || true
+  echo "--- dp_rx.c & dp_be_rx.c: OTHER_BSS / rxdma1_enable / rx_mon ---"
+  grep -n -C 12 -E "QDF_MONITOR_FLAG_OTHER_BSS|rxdma1_enable|rx_mon" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/dp_rx.c" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/be/dp_be_rx.c" 2>/dev/null | head -n 180 || true
+  echo "--- dp_mon_filter.c: dp_mon_filter_reset_mon_mode / restore STA ---"
+  grep -n -A 60 -E "dp_mon_filter_set_rx_mon_mode_filters|dp_mon_filter_setup_rx_mon_mode_1_0|dp_mon_ht2_rx_ring_cfg" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/monitor/dp_mon_filter.c" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/monitor/1.0/dp_mon_filter_1.0.c" 2>/dev/null | head -n 120 || true
+  echo "--- dp_htt.c: dp_htt_h2t_send_rx_ring_cfg_msg & HTT_RX_RING_SELECTION_CFG ---"
+  grep -n -A 80 "dp_htt_rx_ring_cfg_tlv_type\|dp_htt_h2t_rx_ring_cfg\|htt_rx_ring_selection_cfg" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/dp_htt.c" 2>/dev/null | head -n 140 || true
 } > "$OUT_COEX"
 
 ls -lh "$OUT" "$OUT_COEX"
