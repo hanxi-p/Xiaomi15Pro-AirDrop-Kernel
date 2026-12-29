@@ -325,5 +325,58 @@ OUT_V6="$OUT_DIR/phase3_v6_audit.txt"
   grep -n -C 3 "dp_peer_get_ref\|dp_peer_find\|#include" "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/be/dp_be_tx.c" | head -n 60 || true
 } > "$OUT_V6"
 
-ls -lh "$OUT" "$OUT_COEX" "$OUT_V6"
-wc -l "$OUT" "$OUT_COEX" "$OUT_V6"
+OUT_V8="$OUT_DIR/phase3_v8_rx_audit.txt"
+{
+  echo "================================================================="
+  echo "1. dp_rx_deliver_raw() & dp_rx_deliver_to_stack() (dp_rx.c / dp_be_rx.c)"
+  echo "================================================================="
+  grep -rn -n -A 90 -E "^(static )?(QDF_STATUS|void|int|bool).*dp_rx_deliver_raw\(" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/" || true
+  echo "--- dp_rx_deliver_to_stack ---"
+  grep -rn -n -A 90 -E "^(static )?(QDF_STATUS|void|int|bool).*dp_rx_deliver_to_stack\(" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/" || true
+  echo "--- opmode == wlan_op_mode_ndi / htt_cmn_pkt_type_raw in dp_rx*.c ---"
+  grep -rn -n -C 8 -E "wlan_op_mode_ndi|htt_cmn_pkt_type_raw|rx_decap_type" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/dp_rx.c" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/be/dp_be_rx.c" | head -n 220 || true
+
+  echo ""
+  echo "================================================================="
+  echo "2. CDP_RX_DECAP_TYPE / rx_decap_type / wmi_vdev_param_rx_decap_type"
+  echo "================================================================="
+  grep -rn -n -C 8 -E "CDP_RX_DECAP_TYPE|rx_decap_type|wmi_vdev_param_rx_decap_type|WMI_VDEV_PARAM_RX_DECAP_TYPE" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/be/dp_be.c" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/dp_main.c" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/dp_rx.c" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/be/dp_be_rx.c" | head -n 260 || true
+
+  echo ""
+  echo "================================================================="
+  echo "3. dp_rx_process_be() around osif_rx / deliver_raw / raw / mcast"
+  echo "================================================================="
+  grep -n -C 15 -E "osif_rx|dp_rx_deliver_raw|htt_cmn_pkt_type_raw|dp_rx_msdu_is_wlan_mcast|dp_rx_deliver_to_stack" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/be/dp_be_rx.c" | head -n 280 || true
+
+  echo ""
+  echo "================================================================="
+  echo "4. hdd_rx_packet_cbk() & NDI vdev register_txrx / osif_rx"
+  echo "================================================================="
+  grep -n -A 90 -E "^(QDF_STATUS|void|int|static).*hdd_rx_packet_cbk\(" \
+    "$WORK_DIR/qcacld-3.0/core/hdd/src/wlan_hdd_tx_rx.c" | head -n 140 || true
+  echo "--- NDI cdp_vdev_register / osif_rx / hdd_ndi_register ---"
+  grep -n -C 10 -E "cdp_vdev_register|osif_rx|rx_cb|hdd_rx_packet_cbk|txrx_ops" \
+    "$WORK_DIR/qcacld-3.0/core/hdd/src/wlan_hdd_nan_datapath.c" | head -n 180 || true
+
+  echo ""
+  echo "================================================================="
+  echo "5. Monitor delivery (hdd_mon_rx_packet_cbk / mon_deliver / radiotap)"
+  echo "================================================================="
+  grep -rn -n -A 70 -E "hdd_mon_rx_packet_cbk|hdd_rx_mon_packet_cbk|mon_deliver" \
+    "$WORK_DIR/qcacld-3.0/core/hdd/src/" | head -n 200 || true
+  echo "--- dp_rx_mon / osif_mon_rx / dp_rx_raw_to_mon ---"
+  grep -rn -n -C 6 -E "osif_mon_rx|rx_mon_deliver|raw_deliver|dp_rx_mon_deliver" \
+    "$WORK_DIR/qca-wifi-host-cmn/dp/wifi3.0/" | head -n 140 || true
+} > "$OUT_V8"
+
+ls -lh "$OUT" "$OUT_COEX" "$OUT_V6" "$OUT_V8"
+wc -l "$OUT" "$OUT_COEX" "$OUT_V6" "$OUT_V8"
